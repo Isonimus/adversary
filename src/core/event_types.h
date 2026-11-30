@@ -116,7 +116,13 @@ enum class EventType : uint16_t {
     // =========================================================================
     IR_TRANSMISSION_STARTED = 430,
     IR_TRANSMISSION_COMPLETED = 431,
-    
+
+    // =========================================================================
+    // LAN Recon (440-449)
+    // =========================================================================
+    LAN_HOST_DISCOVERED = 440,  // First time a MAC appears on the current SSID
+    LAN_HOST_UPDATED    = 441,  // Subsequent probe added a port or banner
+
     // Sentinel for array sizing
     _EVENT_COUNT = 500
 };

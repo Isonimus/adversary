@@ -106,7 +106,11 @@ const char* eventTypeToString(EventType type) {
         // IR
         case EventType::IR_TRANSMISSION_STARTED:   return "IR_TRANSMISSION_STARTED";
         case EventType::IR_TRANSMISSION_COMPLETED: return "IR_TRANSMISSION_COMPLETED";
-        
+
+        // LAN Recon
+        case EventType::LAN_HOST_DISCOVERED:   return "LAN_HOST_DISCOVERED";
+        case EventType::LAN_HOST_UPDATED:      return "LAN_HOST_UPDATED";
+
         default:                               return "UNKNOWN_EVENT";
     }
 }

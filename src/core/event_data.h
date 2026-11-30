@@ -156,6 +156,17 @@ struct ScreenEventData {
     int toScreen;
 };
 
+/**
+ * @brief LAN host discovery / update payload (LAN recon Phase 1).
+ */
+struct LanHostEventData {
+    char     ssid[33];
+    uint8_t  mac[6];
+    uint32_t ip;             // host-order IPv4
+    uint32_t ports_mask;     // bit per LanProbedPort
+    char     banner[48];     // latest banner snippet, may be empty
+};
+
 
 /**
  * @brief Event data container with typed payloads
@@ -182,6 +193,7 @@ struct EventData {
         ClientEventData client;
         StateEventData state;
         ScreenEventData screen;
+        LanHostEventData lanHost;
 
         void* custom;  // For extensibility
     } payload;
