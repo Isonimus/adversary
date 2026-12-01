@@ -503,6 +503,117 @@ bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
     return false;
 }
 
+namespace {
+
+// Walk a DNS-wire-format NAME starting at `offset` in `dgram[0..n)`. Sets
+// `*next_offset` to the byte in the stream after the NAME (compression
+// pointer counts as 2 bytes, literal labels as 1+len each). When `label_out`
+// is non-null, copies the FIRST literal label of the name into it, nul-
+// terminated, clamped to `label_out_len`. Returns false on pointer loops,
+// out-of-range offsets, or invalid length bytes. Max 8 compression hops.
+// RFC 1035 §4.1.4.
+bool walkDnsName(const uint8_t* dgram, size_t n, size_t offset,
+                 size_t* next_offset,
+                 char* label_out, size_t label_out_len) {
+    size_t cursor = offset;
+    size_t stream_end = 0;
+    bool   jumped = false;
+    bool   captured = false;
+    int    hops = 0;
+    if (label_out && label_out_len > 0) label_out[0] = '\0';
+    for (;;) {
+        if (cursor >= n) return false;
+        uint8_t len_byte = dgram[cursor];
+        if (len_byte == 0) {
+            cursor += 1;
+            if (!jumped) stream_end = cursor;
+            break;
+        }
+        if ((len_byte & 0xC0) == 0xC0) {
+            if (cursor + 1 >= n) return false;
+            size_t new_offset = (static_cast<size_t>(len_byte & 0x3F) << 8) |
+                                 dgram[cursor + 1];
+            if (!jumped) stream_end = cursor + 2;
+            if (new_offset >= n) return false;
+            if (new_offset == cursor) return false;  // self-pointing loop
+            cursor = new_offset;
+            jumped = true;
+            if (++hops > 8) return false;
+            continue;
+        }
+        if ((len_byte & 0xC0) != 0) return false;  // reserved prefix bits set
+        if (len_byte > 63) return false;           // RFC 1035 §2.3.4 label limit
+        if (cursor + 1 + len_byte > n) return false;
+        if (label_out && !captured && label_out_len > 0) {
+            size_t copy = len_byte;
+            if (copy > label_out_len - 1) copy = label_out_len - 1;
+            memcpy(label_out, &dgram[cursor + 1], copy);
+            label_out[copy] = '\0';
+            captured = true;
+        }
+        cursor += 1 + static_cast<size_t>(len_byte);
+    }
+    if (next_offset) *next_offset = stream_end;
+    return true;
+}
+
+} // namespace
+
+bool parseMdnsInstanceName(const uint8_t* dgram, size_t n,
+                           char* out, size_t out_len) {
+    if (!out || out_len == 0) return false;
+    out[0] = '\0';
+    if (!dgram || n < 12) return false;
+    uint16_t flags = (static_cast<uint16_t>(dgram[2]) << 8) | dgram[3];
+    if ((flags & 0x8000) == 0) return false;  // QR bit must be set on a response
+    uint16_t qdcount = (static_cast<uint16_t>(dgram[4])  << 8) | dgram[5];
+    uint16_t ancount = (static_cast<uint16_t>(dgram[6])  << 8) | dgram[7];
+    uint16_t nscount = (static_cast<uint16_t>(dgram[8])  << 8) | dgram[9];
+    uint16_t arcount = (static_cast<uint16_t>(dgram[10]) << 8) | dgram[11];
+    size_t total_rrs = static_cast<size_t>(ancount) +
+                       static_cast<size_t>(nscount) +
+                       static_cast<size_t>(arcount);
+    if (total_rrs == 0) return false;
+
+    size_t cursor = 12;
+    for (uint16_t i = 0; i < qdcount; ++i) {
+        size_t next = 0;
+        if (!walkDnsName(dgram, n, cursor, &next, nullptr, 0)) return false;
+        cursor = next;
+        if (cursor + 4 > n) return false;
+        cursor += 4;  // QTYPE + QCLASS
+    }
+
+    for (size_t i = 0; i < total_rrs; ++i) {
+        size_t next = 0;
+        if (!walkDnsName(dgram, n, cursor, &next, nullptr, 0)) return false;
+        cursor = next;
+        if (cursor + 10 > n) return false;
+        uint16_t type  = (static_cast<uint16_t>(dgram[cursor])     << 8) | dgram[cursor + 1];
+        uint16_t rdlen = (static_cast<uint16_t>(dgram[cursor + 8]) << 8) | dgram[cursor + 9];
+        size_t rdata_off = cursor + 10;
+        if (rdata_off + rdlen > n) return false;
+        if (type == 12 /* PTR */ && rdlen > 0) {
+            char label[64];
+            size_t dummy = 0;
+            if (walkDnsName(dgram, n, rdata_off, &dummy, label, sizeof(label)) &&
+                label[0] != '\0' && label[0] != '_') {
+                size_t written = 0;
+                for (size_t j = 0; label[j] != '\0' && written < out_len - 1; ++j) {
+                    uint8_t b = static_cast<uint8_t>(label[j]);
+                    if (b >= 0x20 && b < 0x7f) {
+                        out[written++] = static_cast<char>(b);
+                    }
+                }
+                out[written] = '\0';
+                if (written > 0) return true;
+            }
+        }
+        cursor = rdata_off + rdlen;
+    }
+    return false;
+}
+
 size_t buildSsdpMsearch(char* out, size_t out_len, uint32_t ip_be) {
     const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip_be);
     int n = std::snprintf(out, out_len,

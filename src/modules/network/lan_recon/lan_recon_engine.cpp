@@ -43,6 +43,8 @@ constexpr ProbePort kProbePorts[] = {
     { 8080,  LAN_PORT_HTTP_ALT,     true  },
     { 62078, LAN_PORT_LOCKDOWN,     false },  // iOS lockdownd (slice-0180)
     { 9100,  LAN_PORT_PRINTER_RAW,  false },  // JetDirect raw print (slice-0180)
+    { 554,   LAN_PORT_RTSP,         false },  // IP camera RTSP (slice-0183)
+    { 5900,  LAN_PORT_VNC,          false },  // VNC remote-control (slice-0183)
 };
 
 // A single-port cancel latency (one iteration of the probe loop) must fit inside the
@@ -402,10 +404,29 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
             size_t  mdns_len = buildMdnsServicesQuery(
                 mdns_payload, sizeof(mdns_payload),
                 static_cast<uint16_t>(millis() & 0xffff));
-            if (mdns_len > 0 &&
-                netUdpProbe(target_ip, 5353, mdns_payload, mdns_len,
-                            LAN_PROBE_UDP_TIMEOUT_MS)) {
-                local_mask |= (1u << LAN_PORT_MDNS);
+            if (mdns_len > 0) {
+                // slice-0183: capture the reply so we can decode an instance
+                // name alongside the port-presence bit. 512 B holds every real
+                // mDNS reply we expect; truncation just loses optional records
+                // (Additional section tail) and still leaves the Answer walk
+                // valid up to the cap.
+                uint8_t mdns_reply[512];
+                size_t n = netUdpProbeCapture(target_ip, 5353,
+                    mdns_payload, mdns_len,
+                    mdns_reply, sizeof(mdns_reply),
+                    LAN_PROBE_UDP_TIMEOUT_MS);
+                if (n > 0) {
+                    local_mask |= (1u << LAN_PORT_MDNS);
+                    // mDNS runs before SSDP; SSDP's friendly name overwrites
+                    // if present, giving the slice-0182 precedence rule for
+                    // free (no explicit guard needed here).
+                    char mdns_name[sizeof(local_name)];
+                    if (parseMdnsInstanceName(mdns_reply, n,
+                                              mdns_name, sizeof(mdns_name))) {
+                        strncpy(local_name, mdns_name, sizeof(local_name) - 1);
+                        local_name[sizeof(local_name) - 1] = '\0';
+                    }
+                }
             }
         }
         if (!cancel_.load() && !cancel_probe_.load()) {

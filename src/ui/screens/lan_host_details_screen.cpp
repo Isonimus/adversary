@@ -40,6 +40,8 @@ constexpr PortLabel kPortLabels[] = {
     {LAN_PORT_HTTP_ALT,     8080,  "HTTP-alt"},
     {LAN_PORT_LOCKDOWN,     62078, "iOS lockdownd"},
     {LAN_PORT_PRINTER_RAW,  9100,  "Printer raw"},
+    {LAN_PORT_RTSP,         554,   "RTSP"},
+    {LAN_PORT_VNC,          5900,  "VNC"},
     {LAN_PORT_MDNS,         5353,  "mDNS"},
     {LAN_PORT_SSDP,         1900,  "SSDP"},
 };

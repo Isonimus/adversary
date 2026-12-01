@@ -59,6 +59,22 @@ bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
                            char* out_name, size_t out_name_len);
 
 /**
+ * Decode an mDNS response datagram and copy the first service-instance label
+ * found into `out`. Scans the Answer, Authority, and Additional sections for
+ * PTR records (TYPE 12); for each PTR, parses the RDATA as a DNS name and
+ * takes the first label that does NOT start with '_' (underscore-prefixed
+ * labels are service-type names like `_airplay._tcp.local`, not instance
+ * names). Handles RFC 1035 label compression (pointer following, with a
+ * cap of 8 hops) and rejects pointer loops, out-of-range offsets, and
+ * length bytes > 63 that are not compression pointers. Non-printable 7-bit
+ * ASCII bytes are dropped from the output. Returns true on success; false
+ * when no suitable instance label was present or the datagram was
+ * malformed. `out` is always nul-terminated on return.
+ */
+bool parseMdnsInstanceName(const uint8_t* dgram, size_t n,
+                           char* out, size_t out_len);
+
+/**
  * Parse a bare `http://A.B.C.D[:port]/path` URL into its IPv4 (network
  * order), port (default 80 when absent), and path components. Non-dotted
  * hosts (DNS names) are rejected since the caller does not have a DNS

@@ -30,18 +30,21 @@ enum LanProbedPort : uint8_t {
     LAN_PORT_HTTP_ALT    = 6,   // 8080/tcp
     LAN_PORT_LOCKDOWN    = 7,   // 62078/tcp  iOS lockdownd (slice-0180)
     LAN_PORT_PRINTER_RAW = 8,   // 9100/tcp   JetDirect/raw print (slice-0180)
-    LAN_PORT_TCP_LAST    = 8,   // highest TCP bit index (inclusive)
-    // --- UDP ports (bits 9..10) ---
-    LAN_PORT_MDNS        = 9,   // 5353/udp   mDNS (slice-0180)
-    LAN_PORT_SSDP        = 10,  // 1900/udp   SSDP (slice-0180)
-    LAN_PORT_COUNT       = 11
+    LAN_PORT_RTSP        = 9,   // 554/tcp    IP camera RTSP (slice-0183)
+    LAN_PORT_VNC         = 10,  // 5900/tcp   VNC remote-control (slice-0183)
+    LAN_PORT_TCP_LAST    = 10,  // highest TCP bit index (inclusive)
+    // --- UDP ports (bits 11..12) ---
+    LAN_PORT_MDNS        = 11,  // 5353/udp   mDNS (slice-0180)
+    LAN_PORT_SSDP        = 12,  // 1900/udp   SSDP (slice-0180)
+    LAN_PORT_COUNT       = 13
 };
 
 /// Mask of all TCP port bits; `Scan TCP` wipes these before accumulating.
 constexpr uint32_t LAN_PORT_TCP_MASK =
     (1u << LAN_PORT_SSH)      | (1u << LAN_PORT_TELNET)   | (1u << LAN_PORT_HTTP) |
     (1u << LAN_PORT_HTTPS)    | (1u << LAN_PORT_SMB)      | (1u << LAN_PORT_RDP)  |
-    (1u << LAN_PORT_HTTP_ALT) | (1u << LAN_PORT_LOCKDOWN) | (1u << LAN_PORT_PRINTER_RAW);
+    (1u << LAN_PORT_HTTP_ALT) | (1u << LAN_PORT_LOCKDOWN) | (1u << LAN_PORT_PRINTER_RAW) |
+    (1u << LAN_PORT_RTSP)     | (1u << LAN_PORT_VNC);
 
 /// Mask of all UDP port bits; `Scan UDP` wipes these before accumulating.
 constexpr uint32_t LAN_PORT_UDP_MASK =
@@ -212,7 +215,8 @@ inline size_t lanHostPortsLabel(const LanHost& host, char* out, size_t out_len) 
         {LAN_PORT_SSH, "22"}, {LAN_PORT_TELNET, "23"}, {LAN_PORT_HTTP, "80"},
         {LAN_PORT_HTTPS, "443"}, {LAN_PORT_SMB, "445"}, {LAN_PORT_RDP, "3389"},
         {LAN_PORT_HTTP_ALT, "8080"}, {LAN_PORT_LOCKDOWN, "62078"},
-        {LAN_PORT_PRINTER_RAW, "9100"}, {LAN_PORT_MDNS, "mDNS"},
+        {LAN_PORT_PRINTER_RAW, "9100"}, {LAN_PORT_RTSP, "554"},
+        {LAN_PORT_VNC, "5900"}, {LAN_PORT_MDNS, "mDNS"},
         {LAN_PORT_SSDP, "SSDP"},
     };
     size_t written = 0;
