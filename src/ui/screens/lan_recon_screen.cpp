@@ -85,6 +85,15 @@ void LanReconScreen::requestUdpProbeByMac(const uint8_t mac[6]) {
     g_engine->requestUdpProbe(idx);
 }
 
+bool LanReconScreen::readHostByMac(const uint8_t mac[6], LanHost& out) {
+    if (!g_engine) return false;
+    LanReconEngine::HostsLock lock(g_engine.get());
+    int idx = g_engine->hosts().findByMac(mac);
+    if (idx < 0) return false;
+    out = g_engine->hosts().at(static_cast<size_t>(idx));
+    return true;
+}
+
 LanReconScreen::LanReconScreen()
     : footerHints_(),
       actionMenu_(),
@@ -360,12 +369,31 @@ void LanReconScreen::drawList(Canvas& canvas) {
             c.setCursor(20, y + 12);
             c.print(ports);
 
-            if (h.banner[0]) {
-                char snippet[24];
-                strncpy(snippet, h.banner, sizeof(snippet) - 1);
-                snippet[sizeof(snippet) - 1] = '\0';
+            // Right-side identifier slot: SSDP friendly name (slice-0182) and/or
+            // HTTP banner. Name takes the left half, banner the right half when
+            // both are present; a single source gets the full 24-char slot.
+            // The name is the more identifying signal, so it wins visual weight
+            // when space is tight.
+            char ident[32];
+            ident[0] = '\0';
+            if (h.name[0] && h.banner[0]) {
+                char nm[13]; char bn[13];
+                strncpy(nm, h.name, sizeof(nm) - 1);
+                nm[sizeof(nm) - 1] = '\0';
+                strncpy(bn, h.banner, sizeof(bn) - 1);
+                bn[sizeof(bn) - 1] = '\0';
+                snprintf(ident, sizeof(ident), "%s|%s", nm, bn);
+            } else if (h.name[0]) {
+                strncpy(ident, h.name, sizeof(ident) - 1);
+                ident[sizeof(ident) - 1] = '\0';
+            } else if (h.banner[0]) {
+                strncpy(ident, h.banner, sizeof(ident) - 1);
+                ident[sizeof(ident) - 1] = '\0';
+            }
+            if (ident[0]) {
+                // Right-align: compute the x so a 24-char slot sits against the edge.
                 c.setCursor(config::SCREEN_WIDTH - 24 * theme::FONT_CELL_WIDTH, y + 12);
-                c.print(snippet);
+                c.print(ident);
             }
         },
         !footerHints_.hasFocus());

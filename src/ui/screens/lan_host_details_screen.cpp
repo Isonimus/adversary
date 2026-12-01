@@ -10,6 +10,9 @@
 #include "ui/components/scrollable_list.h"
 #include "ui/components/toast_manager.h"
 #include "ui/screens/lan_recon_screen.h"
+#include "core/event_bus.h"
+#include "core/event_types.h"
+#include "core/event_data.h"
 #include "config/config.h"
 
 #ifdef ESP32
@@ -50,7 +53,7 @@ void LanHostDetailsScreen::setPendingHost(const LanHost& host, bool whitelisted)
 LanHostDetailsScreen::LanHostDetailsScreen()
     : lines_{}, lineColors_{}, lineCount_(0),
       host_{}, whitelisted_(false),
-      scrollModel_(), footerHints_(),
+      scrollModel_(), footerHints_(), updatedSub_(0),
       active_(false), shouldExit_(false), needsRedraw_(true) {
     scrollModel_.setScrollOnly(true);  // read-only info page: scroll, no selection
 }
@@ -74,10 +77,30 @@ void LanHostDetailsScreen::show() {
     buildLines();
     scrollModel_.setItemCount(0);
     scrollModel_.setItemCount(lineCount_);
+
+    // slice-0182 live details: when the engine completes a probe on the host
+    // we are currently showing, re-read its record from the engine and rebuild
+    // the lines in place. The snapshot pattern survives engine-gone cases;
+    // this subscription just refreshes it when the engine says so.
+    updatedSub_ = EventBus::getInstance().subscribe(
+        EventType::LAN_HOST_UPDATED,
+        [this](const EventData& evt) {
+            if (memcmp(evt.payload.lanHost.mac, host_.mac, 6) != 0) return;
+            // Re-read the authoritative LanHost from the engine under its lock;
+            // the event payload itself only carries a subset of fields.
+            LanReconScreen::readHostByMac(host_.mac, host_);
+            buildLines();
+            scrollModel_.setItemCount(lineCount_);
+            needsRedraw_ = true;
+        });
 }
 
 void LanHostDetailsScreen::hide() {
     active_ = false;
+    if (updatedSub_) {
+        EventBus::getInstance().unsubscribe(updatedSub_);
+        updatedSub_ = 0;
+    }
 }
 
 void LanHostDetailsScreen::buildLines() {
@@ -96,6 +119,9 @@ void LanHostDetailsScreen::buildLines() {
          host_.mac[0], host_.mac[1], host_.mac[2],
          host_.mac[3], host_.mac[4], host_.mac[5]);
 
+    if (host_.name[0]) {
+        push(theme::TEXT_PRIMARY(), "Name: %s", host_.name);
+    }
     if (host_.vendor_tag[0]) {
         push(theme::TEXT_PRIMARY(), "Vendor: %s", host_.vendor_tag);
     }

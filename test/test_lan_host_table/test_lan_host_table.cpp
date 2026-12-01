@@ -16,10 +16,10 @@ void setUp(void) {}
 void tearDown(void) {}
 
 void test_host_size_pinned() {
-    // Grew from 88 to 92 B in slice-0179 with the addition of `last_probed_ms` (4 B)
-    // and `probing` (1 B, with 2 B tail padding reclaimed by shrinking the trailing
-    // `_pad` block). 64 slots * 92 B = 5888 B host table, still well inside budget.
-    TEST_ASSERT_EQUAL_UINT32(92, sizeof(LanHost));
+    // Grew from 88 to 92 B in slice-0179 (last_probed_ms + probing), then from
+    // 92 to 116 B in slice-0182 with the addition of `name[24]` for SSDP
+    // friendly-name harvest. 64 slots * 116 B = 7424 B, still well inside budget.
+    TEST_ASSERT_EQUAL_UINT32(116, sizeof(LanHost));
 }
 
 void test_upsert_arp_inserts_on_first_sight() {

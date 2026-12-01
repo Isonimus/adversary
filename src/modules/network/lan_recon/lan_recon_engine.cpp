@@ -52,6 +52,11 @@ constexpr ProbePort kProbePorts[] = {
 static_assert(LAN_PROBE_TCP_TIMEOUT_MS + LAN_PROBE_HTTP_TIMEOUT_MS < kStopBudgetMs,
               "per-port probe latency can exceed stop() cancel budget: raise kStopBudgetMs "
               "or lower the probe timeouts");
+
+// slice-0182 adds an SSDP follow-up HTTP GET on the LOCATION URL. Worst-case cancel
+// latency on that path is one TCP connect + one HTTP recv (we check cancel_probe_ at
+// the start of the follow-up, so a prior UDP timeout does not stack). Same bound as
+// the per-port TCP iteration already asserted above; no new invariant required.
 } // namespace
 
 LanReconEngine::HostsLock::HostsLock(LanReconEngine* engine) : engine_(engine) {
@@ -357,6 +362,10 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
         if (scope == LanProbeScope::TCP) {
             // Banner is a TCP-derived field; wipe it only when running the TCP leg.
             host.banner[0] = '\0';
+        } else {
+            // Name is a UDP-leg (SSDP) derived field; wipe on UDP rescan so a host
+            // that stops advertising UPnP does not keep a stale name.
+            host.name[0] = '\0';
         }
         host.probing = 1;
         publishHostUpdate(host);
@@ -366,6 +375,7 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
     // commit is a single atomic write under the lock.
     uint32_t local_mask = 0;
     char     local_banner[sizeof(LanHost::banner)] = {0};
+    char     local_name[sizeof(LanHost::name)]     = {0};
 
     if (scope == LanProbeScope::TCP) {
         for (const auto& pp : kProbePorts) {
@@ -402,11 +412,40 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
             char ssdp_payload[192];
             size_t ssdp_len = buildSsdpMsearch(ssdp_payload, sizeof(ssdp_payload),
                                                target_ip);
-            if (ssdp_len > 0 &&
-                netUdpProbe(target_ip, 1900,
-                            reinterpret_cast<const uint8_t*>(ssdp_payload),
-                            ssdp_len, LAN_PROBE_UDP_TIMEOUT_MS)) {
-                local_mask |= (1u << LAN_PORT_SSDP);
+            if (ssdp_len > 0) {
+                uint8_t ssdp_reply[512];
+                size_t n = netUdpProbeCapture(target_ip, 1900,
+                    reinterpret_cast<const uint8_t*>(ssdp_payload), ssdp_len,
+                    ssdp_reply, sizeof(ssdp_reply), LAN_PROBE_UDP_TIMEOUT_MS);
+                if (n > 0) {
+                    local_mask |= (1u << LAN_PORT_SSDP);
+                    // SSDP follow-up: harvest the UPnP <friendlyName> from the
+                    // LOCATION URL. Cancel-gated so stop() still exits inside
+                    // the budget. A failed harvest falls through quietly: the
+                    // SSDP port bit is already set.
+                    if (!cancel_.load() && !cancel_probe_.load()) {
+                        char url[160];
+                        if (parseSsdpLocation(
+                                reinterpret_cast<const char*>(ssdp_reply), n,
+                                url, sizeof(url))) {
+                            uint32_t up_ip_be = 0;
+                            uint16_t up_port  = 0;
+                            char     up_path[96];
+                            if (parseHttpUrl(url, &up_ip_be, &up_port,
+                                             up_path, sizeof(up_path))) {
+                                char xml[768];
+                                size_t xml_n = netHttpGetBody(
+                                    up_ip_be, up_port, up_path,
+                                    xml, sizeof(xml),
+                                    LAN_PROBE_HTTP_TIMEOUT_MS);
+                                if (xml_n > 0) {
+                                    parseUpnpFriendlyName(xml, xml_n,
+                                        local_name, sizeof(local_name));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -428,6 +467,12 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
             if (scope == LanProbeScope::TCP) {
                 strncpy(host.banner, local_banner, sizeof(host.banner) - 1);
                 host.banner[sizeof(host.banner) - 1] = '\0';
+            } else if (scope == LanProbeScope::UDP && local_name[0]) {
+                // SSDP friendly-name harvest (slice-0182). Name is a UDP-leg
+                // derived field; only touch it on a UDP probe, and only when
+                // we actually got one (silent hosts keep whatever was there).
+                strncpy(host.name, local_name, sizeof(host.name) - 1);
+                host.name[sizeof(host.name) - 1] = '\0';
             }
             host.last_probed_ms = millis();
             host.last_seen_ms   = millis();

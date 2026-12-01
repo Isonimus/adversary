@@ -54,6 +54,7 @@ private:
     bool            whitelisted_;
     ListScrollModel scrollModel_;
     ui::FooterHints footerHints_;
+    uint32_t        updatedSub_;      // slice-0182: LAN_HOST_UPDATED subscription id
     bool            active_;
     bool            shouldExit_;
     bool            needsRedraw_;

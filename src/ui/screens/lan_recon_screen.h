@@ -69,6 +69,15 @@ public:
     static void requestTcpProbeByMac(const uint8_t mac[6]);
     static void requestUdpProbeByMac(const uint8_t mac[6]);
 
+    /**
+     * Copy the current record for the host with this MAC into `out`. Returns
+     * true on success, false if the session is gone or the MAC is not in the
+     * host table. Takes the hosts lock internally so the read is coherent.
+     * Used by the host-details screen's LAN_HOST_UPDATED subscription to
+     * refresh its snapshot without touching the engine pointer.
+     */
+    static bool readHostByMac(const uint8_t mac[6], LanHost& out);
+
 private:
     void drawList(Canvas& canvas);
     void setupActionMenu(const LanHost& host);

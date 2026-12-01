@@ -72,14 +72,15 @@ struct LanHost {
     uint32_t ports_mask;         // 4   bit per LanProbedPort
     uint32_t last_probed_ms;     // 4   millis() of the last probe completion, 0 if never
     char     banner[48];         // 48  first banner snippet (Server header / title)
+    char     name[24];           // 24  SSDP friendly name / mDNS instance (slice-0182)
     uint8_t  flags;              // 1   LanHostFlag bitfield
     uint8_t  probing;            // 1   non-zero while a probe is in flight for this host
-    uint8_t  _pad[2];            // 2   align the record to 92 B
+    uint8_t  _pad[2];            // 2   align the record to 116 B
 };
 // Layout: ip(4) mac(6) vendor_tag(12) <implicit 2 B pad for uint32_t align>
 //         first_seen(4) last_seen(4) ports_mask(4) last_probed_ms(4) banner(48)
-//         flags(1) probing(1) _pad(2) = 92 B.
-static_assert(sizeof(LanHost) == 92, "LanHost size pinned for /24 RAM budget");
+//         name(24) flags(1) probing(1) _pad(2) = 116 B.
+static_assert(sizeof(LanHost) == 116, "LanHost size pinned for /24 RAM budget (slice-0182)");
 
 /// Hard cap on hosts in a single scan session. A full /24 (254 usable addresses)
 /// would want 254 slots, but 254 × 88 B = 22.4 KB and reserving that inline as a
@@ -144,6 +145,7 @@ public:
         h.flags = 0;
         h.probing = 0;
         h.banner[0] = '\0';
+        h.name[0]   = '\0';
         h.vendor_tag[0] = '\0';
         int idx = static_cast<int>(count_);
         ++count_;

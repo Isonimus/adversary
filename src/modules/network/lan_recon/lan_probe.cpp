@@ -200,11 +200,90 @@ bool netHttpGet(uint32_t ip_be, uint16_t port, const char* path,
     return parseHttpBanner(buf, static_cast<size_t>(n), banner, banner_len);
 }
 
-bool netUdpProbe(uint32_t ip_be, uint16_t port,
-                 const uint8_t* payload, size_t payload_len,
-                 uint32_t timeout_ms) {
+size_t netHttpGetBody(uint32_t ip_be, uint16_t port, const char* path,
+                      char* out, size_t out_len, uint32_t timeout_ms) {
+    if (!out || out_len == 0) return 0;
+    out[0] = '\0';
+    if (!path || !path[0]) path = "/";
+
+    int fd = openNonBlockingSocket();
+    if (fd < 0) return 0;
+
+    sockaddr_in dst{};
+    dst.sin_family      = AF_INET;
+    dst.sin_port        = htons(port);
+    dst.sin_addr.s_addr = ip_be;
+
+    bool reached = false;
+    int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+    if (rc == 0) {
+        reached = true;
+    } else if (errno == EINPROGRESS) {
+        reached = waitWritable(fd, timeout_ms);
+    }
+    if (!reached) {
+        ::close(fd);
+        return 0;
+    }
+
+    uint8_t* b = reinterpret_cast<uint8_t*>(&ip_be);
+    char req[256];
+    int req_len = snprintf(req, sizeof(req),
+        "GET %s HTTP/1.0\r\nHost: %u.%u.%u.%u\r\nUser-Agent: adversary\r\n"
+        "Connection: close\r\n\r\n",
+        path, b[0], b[1], b[2], b[3]);
+    if (req_len <= 0 || static_cast<size_t>(req_len) >= sizeof(req)) {
+        ::close(fd);
+        return 0;
+    }
+    ::send(fd, req, static_cast<size_t>(req_len), 0);
+
+    // Drain until EOF or `out` is full. UPnP device XML is small (<= 2 KB in
+    // practice), so one or two recv() calls suffice. We bound by timeout per
+    // iteration via select() so a half-open connection cannot hang.
+    size_t written = 0;
+    while (written + 1 < out_len) {
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(fd, &rd);
+        timeval tv;
+        tv.tv_sec  = timeout_ms / 1000;
+        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        int sel = ::select(fd + 1, &rd, nullptr, nullptr, &tv);
+        if (sel <= 0) break;
+        int n = ::recv(fd, out + written, out_len - 1 - written, 0);
+        if (n <= 0) break;
+        written += static_cast<size_t>(n);
+    }
+    ::close(fd);
+    if (written == 0) return 0;
+    out[written] = '\0';
+
+    // Skip past the HTTP header block (end marked by CRLF CRLF or LF LF).
+    size_t body_start = 0;
+    for (size_t i = 0; i + 1 < written; ++i) {
+        if (out[i] == '\n' && out[i + 1] == '\n') { body_start = i + 2; break; }
+        if (i + 3 < written &&
+            out[i] == '\r' && out[i + 1] == '\n' &&
+            out[i + 2] == '\r' && out[i + 3] == '\n') {
+            body_start = i + 4; break;
+        }
+    }
+    if (body_start == 0) return 0;      // no header terminator: malformed
+
+    size_t body_len = written - body_start;
+    memmove(out, out + body_start, body_len);
+    out[body_len] = '\0';
+    return body_len;
+}
+
+size_t netUdpProbeCapture(uint32_t ip_be, uint16_t port,
+                          const uint8_t* payload, size_t payload_len,
+                          uint8_t* reply_buf, size_t reply_len,
+                          uint32_t timeout_ms) {
+    if (!reply_buf || reply_len == 0) return 0;
     int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return false;
+    if (fd < 0) return 0;
 
     sockaddr_in dst{};
     dst.sin_family      = AF_INET;
@@ -215,7 +294,7 @@ bool netUdpProbe(uint32_t ip_be, uint16_t port,
     // unreachable as a recv() error, letting us distinguish closed from silent.
     if (::connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) != 0) {
         ::close(fd);
-        return false;
+        return 0;
     }
 
     timeval tv;
@@ -225,14 +304,22 @@ bool netUdpProbe(uint32_t ip_be, uint16_t port,
 
     if (::send(fd, payload, payload_len, 0) < 0) {
         ::close(fd);
-        return false;
+        return 0;
     }
 
-    uint8_t buf[512];
-    int n = ::recv(fd, buf, sizeof(buf), 0);
+    int n = ::recv(fd, reply_buf, reply_len, 0);
     ::close(fd);
-    // n > 0: real reply.  n == 0: never happens on DGRAM.  n < 0: timeout or ICMP.
-    return n > 0;
+    return (n > 0) ? static_cast<size_t>(n) : 0;
+}
+
+bool netUdpProbe(uint32_t ip_be, uint16_t port,
+                 const uint8_t* payload, size_t payload_len,
+                 uint32_t timeout_ms) {
+    // Thin wrapper over netUdpProbeCapture: discard the body, just return
+    // whether any real reply came back.
+    uint8_t buf[512];
+    return netUdpProbeCapture(ip_be, port, payload, payload_len,
+                              buf, sizeof(buf), timeout_ms) > 0;
 }
 
 #endif // ESP32
@@ -269,6 +356,151 @@ size_t buildMdnsServicesQuery(uint8_t* out, size_t out_len, uint16_t txn_id) {
     tail[0] = 0x00; tail[1] = 0x0c;   // QTYPE  = PTR  (12)
     tail[2] = 0x00; tail[3] = 0x01;   // QCLASS = IN   (1)
     return kTotal;
+}
+
+bool parseSsdpLocation(const char* resp, size_t resp_len,
+                       char* out_url, size_t out_url_len) {
+    if (!out_url || out_url_len == 0) return false;
+    out_url[0] = '\0';
+    if (!resp || resp_len == 0) return false;
+
+    size_t i = 0;
+    while (i < resp_len) {
+        // Walk to end of line.
+        size_t line_start = i;
+        while (i < resp_len && resp[i] != '\n') ++i;
+        size_t line_len = i - line_start;
+        if (ciStartsWith(resp + line_start, line_len, "LOCATION:")) {
+            copyTrimmed(resp + line_start + 9, line_len - 9, out_url, out_url_len);
+            if (out_url[0] != '\0') return true;
+        }
+        if (i < resp_len) ++i;  // skip '\n'
+    }
+    return false;
+}
+
+bool parseHttpUrl(const char* url, uint32_t* out_ip_be, uint16_t* out_port,
+                  char* out_path, size_t out_path_len) {
+    if (!url || !out_ip_be || !out_port || !out_path || out_path_len == 0) {
+        return false;
+    }
+    out_path[0] = '\0';
+    *out_ip_be  = 0;
+    *out_port   = 80;
+
+    // Require the http:// scheme prefix.
+    static const char kScheme[] = "http://";
+    constexpr size_t kSchemeLen = sizeof(kScheme) - 1;
+    if (!ciStartsWith(url, strlen(url), kScheme)) return false;
+    const char* p = url + kSchemeLen;
+
+    // Dotted-quad only (no DNS resolver at this layer).
+    uint32_t octets[4] = {0};
+    for (int i = 0; i < 4; ++i) {
+        if (*p < '0' || *p > '9') return false;
+        uint32_t v = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + static_cast<uint32_t>(*p - '0');
+            if (v > 255) return false;
+            ++p;
+        }
+        octets[i] = v;
+        if (i < 3) {
+            if (*p != '.') return false;
+            ++p;
+        }
+    }
+    // Pack as network-order IPv4.
+    uint8_t* b = reinterpret_cast<uint8_t*>(out_ip_be);
+    b[0] = static_cast<uint8_t>(octets[0]);
+    b[1] = static_cast<uint8_t>(octets[1]);
+    b[2] = static_cast<uint8_t>(octets[2]);
+    b[3] = static_cast<uint8_t>(octets[3]);
+
+    if (*p == ':') {
+        ++p;
+        uint32_t port = 0;
+        if (*p < '0' || *p > '9') return false;
+        while (*p >= '0' && *p <= '9') {
+            port = port * 10 + static_cast<uint32_t>(*p - '0');
+            if (port > 65535) return false;
+            ++p;
+        }
+        *out_port = static_cast<uint16_t>(port);
+    }
+
+    if (*p == '\0') {
+        // No path: default to "/".
+        if (out_path_len < 2) return false;
+        out_path[0] = '/';
+        out_path[1] = '\0';
+        return true;
+    }
+    if (*p != '/') return false;
+
+    size_t path_len = 0;
+    while (p[path_len] && path_len < out_path_len - 1) {
+        // Stop at whitespace or CR/LF if any crept in from a header split.
+        char c = p[path_len];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') break;
+        out_path[path_len] = c;
+        ++path_len;
+    }
+    out_path[path_len] = '\0';
+    return path_len > 0;
+}
+
+bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
+                           char* out_name, size_t out_name_len) {
+    if (!out_name || out_name_len == 0) return false;
+    out_name[0] = '\0';
+    if (!xml || xml_len == 0) return false;
+
+    // Case-insensitive search for `<friendlyName` (element start, no closing >
+    // yet since attributes may be present, though none are expected in standard
+    // UPnP). Then advance past the first `>`, read until `</friendlyName>`.
+    static const char kOpen[] = "<friendlyname";  // match is case-insensitive
+    constexpr size_t kOpenLen = sizeof(kOpen) - 1;
+    for (size_t i = 0; i + kOpenLen < xml_len; ++i) {
+        if (!ciStartsWith(xml + i, xml_len - i, "<friendlyname")) continue;
+        // Find closing `>` of the open tag.
+        size_t gt = i + kOpenLen;
+        while (gt < xml_len && xml[gt] != '>') ++gt;
+        if (gt >= xml_len) return false;
+        size_t text_start = gt + 1;
+        // Find `</friendlyname` (case-insensitive).
+        size_t text_end = text_start;
+        while (text_end + 1 < xml_len) {
+            if (xml[text_end] == '<' &&
+                ciStartsWith(xml + text_end, xml_len - text_end, "</friendlyname")) {
+                break;
+            }
+            ++text_end;
+        }
+        if (text_end + 1 >= xml_len) return false;
+        // Trim leading + trailing whitespace including CR/LF (the UPnP body is
+        // XML, not HTTP headers, so newlines are inter-element padding to drop,
+        // not line terminators).
+        size_t s = text_start;
+        while (s < text_end) {
+            char c = xml[s];
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
+            ++s;
+        }
+        size_t e = text_end;
+        while (e > s) {
+            char c = xml[e - 1];
+            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
+            --e;
+        }
+        size_t n = e - s;
+        if (n == 0) return false;
+        if (n > out_name_len - 1) n = out_name_len - 1;
+        memcpy(out_name, xml + s, n);
+        out_name[n] = '\0';
+        return true;
+    }
+    return false;
 }
 
 size_t buildSsdpMsearch(char* out, size_t out_len, uint32_t ip_be) {
