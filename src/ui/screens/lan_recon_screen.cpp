@@ -29,14 +29,17 @@ namespace adversary {
 namespace {
 LanReconTarget g_pending{"", "", 0, 0, 0, 0, false};
 
-// Session state survives factory-recreation of LanReconScreen so a drill-down into the
-// host-details screen (or any future child view) comes back to the same running sweep
-// instead of a fresh "associating ..." empty screen. Everything in this block is reset
-// when the screen leaves via ESC (hide() with shouldExit_ true) or when a new target
-// comes in from the WiFi scanner.
+// Engine, target, and sweep-flight flags are file-scope because a factory-rebuild
+// of LanReconScreen across drill-down navigation must land on the same running
+// sweep (slice-0177). Everything here is reset when the screen leaves via ESC
+// (hide() with shouldExit_) or when a new target comes in from the WiFi scanner.
+//
+// The whitelist cache and the visible-row index used to live in this block too;
+// slice-0181 moved them to instance members of LanReconScreen so their ~2.4 KB of
+// BSS is paid only while the screen is on screen. Whitelist is reloaded from SD in
+// show() on every entry so a drill-down round-trip still comes back marked up.
 std::unique_ptr<LanReconEngine> g_engine;
 LanReconTarget                  g_sessionTarget{"", "", 0, 0, 0, 0, false};
-LanWhitelist                    g_whitelist{};
 bool                            g_engineStarted = false;
 bool                            g_connectKicked = false;
 bool                            g_assocFailed   = false;
@@ -51,57 +54,35 @@ void clearSession() {
     g_connectKicked = false;
     g_assocFailed   = false;
     g_selectedIndex = 0;
-    memset(&g_whitelist, 0, sizeof(g_whitelist));
 }
 
 constexpr uint32_t REDRAW_INTERVAL_MS = 500;
 constexpr uint32_t PROBING_REDRAW_INTERVAL_MS = 150;  // tighter tick so "probing..." feels live
 constexpr uint32_t ASSOC_TIMEOUT_MS   = 12000;
 
-// One file-scope sentinel for the engine-not-yet-created code path. A LanHostTable is
-// ~5.9 KB (64 slots), and the two call sites that used to hold their own function-local
-// kEmpty were paying that twice in BSS for no reason.
-const LanHostTable& emptyHostTable() {
-    static const LanHostTable kEmpty;
-    return kEmpty;
-}
-
-// Visible-index mapping: display-row -> host-table index. Rebuilt on every drawList so
-// LAN_HOST_FLAG_HIDDEN rows (operator "Remove from session") drop out of the list and
-// the arrow selection path without having to shift the underlying table.
-int    g_visibleIndex[LAN_HOST_TABLE_CAPACITY];
-int    g_visibleCount = 0;
-
-void rebuildVisible(const LanHostTable& hosts) {
-    g_visibleCount = 0;
-    for (size_t i = 0; i < hosts.size(); ++i) {
-        if (hosts.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_HIDDEN)) continue;
-        g_visibleIndex[g_visibleCount++] = static_cast<int>(i);
-    }
-}
-
-int selectedHostIndex(const LanHostTable& hosts, int selected) {
-    rebuildVisible(hosts);
-    if (selected < 0 || selected >= g_visibleCount) return -1;
-    return g_visibleIndex[selected];
-}
-
 } // namespace
 
 void LanReconScreen::setPendingTarget(const LanReconTarget& t) { g_pending = t; }
 
-void LanReconScreen::requestRescanByMac(const uint8_t mac[6]) {
-    // Called from the host-details screen's `Rescan ports` action so the operator does
-    // not need to back out to the LAN recon list to re-run a scan. Looks up the host by
-    // MAC (IP can be stale under DHCP; MAC is the stable key the engine already uses) and
-    // enqueues a single-slot probe request. Silent no-op if the session is gone or the
-    // MAC is not present; the caller shows the toast.
+void LanReconScreen::requestTcpProbeByMac(const uint8_t mac[6]) {
+    // Called from the host-details screen's `T: Scan TCP` footer binding so the operator
+    // does not need to back out to the LAN recon list to re-run a scan. Looks up by MAC
+    // (IP can be stale under DHCP; MAC is the stable key the engine uses) and enqueues
+    // a single-slot TCP probe request. Silent no-op if the session is gone or the MAC
+    // is not present; the caller shows the toast.
     if (!g_engine) return;
     LanReconEngine::HostsLock lock(g_engine.get());
-    const auto& hosts = g_engine->hosts();
-    int idx = hosts.findByMac(mac);
+    int idx = g_engine->hosts().findByMac(mac);
     if (idx < 0) return;
-    g_engine->requestProbe(idx);
+    g_engine->requestTcpProbe(idx);
+}
+
+void LanReconScreen::requestUdpProbeByMac(const uint8_t mac[6]) {
+    if (!g_engine) return;
+    LanReconEngine::HostsLock lock(g_engine.get());
+    int idx = g_engine->hosts().findByMac(mac);
+    if (idx < 0) return;
+    g_engine->requestUdpProbe(idx);
 }
 
 LanReconScreen::LanReconScreen()
@@ -109,12 +90,31 @@ LanReconScreen::LanReconScreen()
       actionMenu_(),
       list_(),
       contextHost_{},
+      whitelist_{},
+      visibleIndex_{},
+      visibleCount_(0),
       discoveredSub_(0),
       updatedSub_(0),
       lastRedraw_(0),
       active_(false),
       shouldExit_(false),
       needsRedraw_(true) {}
+
+void LanReconScreen::rebuildVisible() {
+    visibleCount_ = 0;
+    if (!g_engine) return;
+    const auto& hosts = g_engine->hosts();
+    for (size_t i = 0; i < hosts.size(); ++i) {
+        if (hosts.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_HIDDEN)) continue;
+        visibleIndex_[visibleCount_++] = static_cast<int>(i);
+    }
+}
+
+int LanReconScreen::selectedHostIndex(int displayRow) {
+    rebuildVisible();
+    if (displayRow < 0 || displayRow >= visibleCount_) return -1;
+    return visibleIndex_[displayRow];
+}
 
 LanReconScreen::~LanReconScreen() {
     // Engine lives in the session statics (g_engine); it survives screen recreation and
@@ -135,20 +135,14 @@ void LanReconScreen::show() {
     });
     footerHints_.setFocus(false);
 
-    // A fresh target from the WiFi scanner starts a new session (stops any old engine
-    // and clears cached hosts/whitelist). No pending target means we're returning from
-    // a child view (details screen, etc.); the current session keeps its state.
+    // A fresh target from the WiFi scanner starts a new session (stops any old engine).
+    // No pending target means we're returning from a child view (details screen); the
+    // engine session keeps its state and the only screen-local state we rebuild is the
+    // whitelist cache (instance member since slice-0181, dies with the screen factory).
     if (g_pending.valid) {
         clearSession();
         g_sessionTarget = g_pending;
         memset(&g_pending, 0, sizeof(g_pending));
-
-        // Hydrate whitelist for this SSID from SD so rows render with the flag set.
-        if (!loadWhitelistForSsid(g_sessionTarget.ssid, g_whitelist)) {
-            memset(&g_whitelist, 0, sizeof(g_whitelist));
-            strncpy(g_whitelist.ssid, g_sessionTarget.ssid,
-                    sizeof(g_whitelist.ssid) - 1);
-        }
 
 #ifdef ESP32
         // Build the engine after the previous screen's teardown has settled.
@@ -157,15 +151,26 @@ void LanReconScreen::show() {
 #endif
     }
 
+    // Hydrate whitelist for this SSID from SD on every show(), since whitelist_ now
+    // lives in the screen instance and dies with a factory-rebuild on drill-down.
+    // SD read is small (~2 KB) and happens at most once per screen entry.
+    memset(&whitelist_, 0, sizeof(whitelist_));
+    if (g_sessionTarget.valid) {
+        if (!loadWhitelistForSsid(g_sessionTarget.ssid, whitelist_)) {
+            strncpy(whitelist_.ssid, g_sessionTarget.ssid,
+                    sizeof(whitelist_.ssid) - 1);
+        }
+    }
+
     // Restore selection so returning from details lands on the same row. g_selectedIndex
     // was stored as a display-row index in hide(), which already accounts for hidden
     // rows; rebuildVisible gives us the current visible count to clamp against.
     list_.setItemCount(0);
     if (g_engine) {
         LanReconEngine::HostsLock lock(g_engine.get());
-        rebuildVisible(g_engine->hosts());
-        list_.setItemCount(g_visibleCount);
-        for (int i = 0; i < g_selectedIndex && i < g_visibleCount; ++i) {
+        rebuildVisible();
+        list_.setItemCount(visibleCount_);
+        for (int i = 0; i < g_selectedIndex && i < visibleCount_; ++i) {
             list_.moveDown();
         }
     }
@@ -292,12 +297,11 @@ void LanReconScreen::drawList(Canvas& canvas) {
     // per row (ip, mac, vendor_tag, ports_mask, banner, flags, probing, last_probed_ms)
     // and the worker task on the other core is actively mutating them during a probe.
     LanReconEngine::HostsLock hostsLock(g_engine.get());
-    const auto& hosts = g_engine ? g_engine->hosts() : emptyHostTable();
-    rebuildVisible(hosts);
+    rebuildVisible();
     int startY = config::STATUS_BAR_HEIGHT + 5;
     const int16_t itemHeight = 22;
 
-    if (g_visibleCount == 0) {
+    if (visibleCount_ == 0) {
         canvas.setTextColor(theme::TEXT_SECONDARY());
         canvas.setCursor(20, startY + 40);
         LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
@@ -309,15 +313,16 @@ void LanReconScreen::drawList(Canvas& canvas) {
         return;
     }
 
-    list_.setItemCount(g_visibleCount);
+    const LanHostTable& hosts = g_engine->hosts();
+    list_.setItemCount(visibleCount_);
     ScrollableList::render(canvas, list_, 0, startY, config::SCREEN_WIDTH,
         ITEMS_PER_PAGE * itemHeight, itemHeight,
         [&hosts, this](Canvas& c, int row, int16_t y, bool /*selected*/) {
-            int idx = g_visibleIndex[row];
+            int idx = visibleIndex_[row];
             const LanHost& h = hosts.at(static_cast<size_t>(idx));
             bool whitelisted = false;
-            for (uint32_t i = 0; i < g_whitelist.count; ++i) {
-                if (memcmp(g_whitelist.entries[i].mac, h.mac, 6) == 0) {
+            for (uint32_t i = 0; i < whitelist_.count; ++i) {
+                if (memcmp(whitelist_.entries[i].mac, h.mac, 6) == 0) {
                     whitelisted = true; break;
                 }
             }
@@ -378,24 +383,24 @@ bool LanReconScreen::handleInput(char key) {
         return true;
     }
 
-    const auto& hosts = g_engine ? g_engine->hosts() : emptyHostTable();
-    rebuildVisible(hosts);
+    rebuildVisible();
     switch (key) {
         case ';': case 'k':
-            list_.setItemCount(g_visibleCount);
+            list_.setItemCount(visibleCount_);
             list_.moveUp();
             needsRedraw_ = true;
             return true;
         case '.': case 'j':
-            list_.setItemCount(g_visibleCount);
+            list_.setItemCount(visibleCount_);
             list_.moveDown();
             needsRedraw_ = true;
             return true;
         case '\n': {
+            if (!g_engine) return true;
             LanReconEngine::HostsLock lock(g_engine.get());
-            int hostIdx = selectedHostIndex(hosts, list_.selectedIndex());
+            int hostIdx = selectedHostIndex(list_.selectedIndex());
             if (hostIdx >= 0) {
-                contextHost_ = hosts.at(static_cast<size_t>(hostIdx));
+                contextHost_ = g_engine->hosts().at(static_cast<size_t>(hostIdx));
                 setupActionMenu(contextHost_);
                 actionMenu_.show();
                 needsRedraw_ = true;
@@ -416,17 +421,19 @@ void LanReconScreen::setupActionMenu(const LanHost& host) {
     snprintf(title, sizeof(title), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
     actionMenu_.setTitle(title);
 
-    // "Scan ports" / "Rescan ports" sits above Inspect so the most common operator
-    // action is the first row of the menu. Label flips based on the host's probe
-    // history via the pure helper in lan_host.h (slice-0179).
-    actionMenu_.addItem('S', probeActionLabel(host), true);
+    // Two per-protocol scans sit above Inspect. The protocols are orthogonal: the
+    // host's port bitmap holds TCP and UDP bits at once, and a per-protocol rescan
+    // wipes only its own bits (slice-0180). The Scan/Rescan toggle was dropped on
+    // the two-protocol move so both rows have stable labels.
+    actionMenu_.addItem('S', "Scan TCP", true);
+    actionMenu_.addItem('U', "Scan UDP", true);
     actionMenu_.addItem('I', "Inspect details", true);
     actionMenu_.addItem('D', "Open in dashboard", true);
     // Whitelist row flips Add/Remove based on the current entry's state, same pattern
     // the WiFi scanner uses for Connect/Disconnect.
     bool whitelisted = false;
-    for (uint32_t i = 0; i < g_whitelist.count; ++i) {
-        if (memcmp(g_whitelist.entries[i].mac, host.mac, 6) == 0) {
+    for (uint32_t i = 0; i < whitelist_.count; ++i) {
+        if (memcmp(whitelist_.entries[i].mac, host.mac, 6) == 0) {
             whitelisted = true;
             break;
         }
@@ -444,19 +451,24 @@ void LanReconScreen::setupActionMenu(const LanHost& host) {
 
 void LanReconScreen::handleAction(char action) {
     switch (action) {
-        case 'S': case 's': {
-            // Scan/rescan ports on the selected host. Engine is single-slot: a request
-            // while a probe is already running is dropped (true second press toasts).
+        case 'S': case 's':
+        case 'U': case 'u': {
+            // Per-protocol port scan on the selected host. Each protocol has its own
+            // single-slot request: a TCP scan posted while a UDP probe is in flight waits
+            // for the current probe to complete, and vice versa. A duplicate request on
+            // the same slot is dropped and surfaces as "probe busy".
             if (!g_engine) break;
             int idx;
             {
                 LanReconEngine::HostsLock lock(g_engine.get());
-                idx = selectedHostIndex(g_engine->hosts(), list_.selectedIndex());
+                idx = selectedHostIndex(list_.selectedIndex());
             }
             if (idx < 0) break;
-            if (g_engine->requestProbe(idx)) {
-                ToastManager::getInstance().show(
-                    probeActionLabel(contextHost_)[0] == 'R' ? "rescanning..." : "scanning...");
+            const bool tcp = (action == 'S' || action == 's');
+            const bool ok  = tcp ? g_engine->requestTcpProbe(idx)
+                                 : g_engine->requestUdpProbe(idx);
+            if (ok) {
+                ToastManager::getInstance().show(tcp ? "scanning TCP..." : "scanning UDP...");
             } else {
                 ToastManager::getInstance().show("probe busy");
             }
@@ -467,8 +479,8 @@ void LanReconScreen::handleAction(char action) {
             // event. Main.cpp's launchLanRecon handler routes to LAN_HOST_DETAILS after this
             // call stack unwinds, so no setActiveScreen-mid-callback UAF.
             bool whitelisted = false;
-            for (uint32_t i = 0; i < g_whitelist.count; ++i) {
-                if (memcmp(g_whitelist.entries[i].mac, contextHost_.mac, 6) == 0) {
+            for (uint32_t i = 0; i < whitelist_.count; ++i) {
+                if (memcmp(whitelist_.entries[i].mac, contextHost_.mac, 6) == 0) {
                     whitelisted = true;
                     break;
                 }
@@ -492,26 +504,26 @@ void LanReconScreen::handleAction(char action) {
             // Toggle whitelist membership for this MAC, persist to SD. On present, drop
             // the entry (compacting the array by moving the last entry into the slot).
             int found = -1;
-            for (uint32_t i = 0; i < g_whitelist.count; ++i) {
-                if (memcmp(g_whitelist.entries[i].mac, contextHost_.mac, 6) == 0) {
+            for (uint32_t i = 0; i < whitelist_.count; ++i) {
+                if (memcmp(whitelist_.entries[i].mac, contextHost_.mac, 6) == 0) {
                     found = static_cast<int>(i);
                     break;
                 }
             }
             if (found >= 0) {
-                uint32_t last = g_whitelist.count - 1;
+                uint32_t last = whitelist_.count - 1;
                 if (static_cast<uint32_t>(found) != last) {
-                    g_whitelist.entries[found] = g_whitelist.entries[last];
+                    whitelist_.entries[found] = whitelist_.entries[last];
                 }
-                memset(&g_whitelist.entries[last], 0, sizeof(g_whitelist.entries[last]));
-                g_whitelist.count = last;
-                if (saveWhitelist(g_whitelist)) {
+                memset(&whitelist_.entries[last], 0, sizeof(whitelist_.entries[last]));
+                whitelist_.count = last;
+                if (saveWhitelist(whitelist_)) {
                     ToastManager::getInstance().show("removed from whitelist");
                 } else {
                     ToastManager::getInstance().show("SD write failed");
                 }
-            } else if (g_whitelist.count < LAN_WHITELIST_ENTRIES_MAX) {
-                LanWhitelistEntry& e = g_whitelist.entries[g_whitelist.count++];
+            } else if (whitelist_.count < LAN_WHITELIST_ENTRIES_MAX) {
+                LanWhitelistEntry& e = whitelist_.entries[whitelist_.count++];
                 memcpy(e.mac, contextHost_.mac, 6);
                 e.ip_at_entry = contextHost_.ip;
                 e.note[0] = '\0';
@@ -520,8 +532,8 @@ void LanReconScreen::handleAction(char action) {
 #else
                 e.added_at_epoch = 0;
 #endif
-                strncpy(g_whitelist.ssid, (g_engine ? g_engine->ssid() : ""), sizeof(g_whitelist.ssid) - 1);
-                if (saveWhitelist(g_whitelist)) {
+                strncpy(whitelist_.ssid, (g_engine ? g_engine->ssid() : ""), sizeof(whitelist_.ssid) - 1);
+                if (saveWhitelist(whitelist_)) {
                     ToastManager::getInstance().show("whitelisted");
                 } else {
                     ToastManager::getInstance().show("SD write failed");
@@ -538,14 +550,14 @@ void LanReconScreen::handleAction(char action) {
             // selection skip rows carrying this flag via rebuildVisible().
             if (g_engine) {
                 LanReconEngine::HostsLock lock(g_engine.get());
-                int idx = selectedHostIndex(g_engine->hosts(), list_.selectedIndex());
+                int idx = selectedHostIndex(list_.selectedIndex());
                 if (idx >= 0) {
                     g_engine->hostsMutable().setFlag(idx, LAN_HOST_FLAG_HIDDEN, true);
-                    rebuildVisible(g_engine->hosts());
-                    list_.setItemCount(g_visibleCount);
+                    rebuildVisible();
+                    list_.setItemCount(visibleCount_);
                     // Clamp the selection to the new (shorter) visible list so the
                     // cursor does not end up past the last visible row.
-                    while (list_.selectedIndex() >= g_visibleCount && g_visibleCount > 0) {
+                    while (list_.selectedIndex() >= visibleCount_ && visibleCount_ > 0) {
                         list_.moveUp();
                     }
                 }

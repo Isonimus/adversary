@@ -16,17 +16,36 @@
 
 namespace adversary {
 
-/// Phase 1 TCP ports probed per host. Bit index in `LanHost::ports_mask`.
+/// Ports probed per host. Bit index in `LanHost::ports_mask`. TCP bits are
+/// probed by `Scan TCP`, UDP bits by `Scan UDP` (slice-0180); the two sets
+/// are orthogonal and the mask holds both at once.
 enum LanProbedPort : uint8_t {
-    LAN_PORT_SSH     = 0,  // 22
-    LAN_PORT_TELNET  = 1,  // 23
-    LAN_PORT_HTTP    = 2,  // 80
-    LAN_PORT_HTTPS   = 3,  // 443
-    LAN_PORT_SMB     = 4,  // 445
-    LAN_PORT_RDP     = 5,  // 3389
-    LAN_PORT_HTTP_ALT = 6, // 8080
-    LAN_PORT_COUNT   = 7
+    // --- TCP ports (bits 0..8) ---
+    LAN_PORT_SSH         = 0,   // 22/tcp
+    LAN_PORT_TELNET      = 1,   // 23/tcp
+    LAN_PORT_HTTP        = 2,   // 80/tcp
+    LAN_PORT_HTTPS       = 3,   // 443/tcp
+    LAN_PORT_SMB         = 4,   // 445/tcp
+    LAN_PORT_RDP         = 5,   // 3389/tcp
+    LAN_PORT_HTTP_ALT    = 6,   // 8080/tcp
+    LAN_PORT_LOCKDOWN    = 7,   // 62078/tcp  iOS lockdownd (slice-0180)
+    LAN_PORT_PRINTER_RAW = 8,   // 9100/tcp   JetDirect/raw print (slice-0180)
+    LAN_PORT_TCP_LAST    = 8,   // highest TCP bit index (inclusive)
+    // --- UDP ports (bits 9..10) ---
+    LAN_PORT_MDNS        = 9,   // 5353/udp   mDNS (slice-0180)
+    LAN_PORT_SSDP        = 10,  // 1900/udp   SSDP (slice-0180)
+    LAN_PORT_COUNT       = 11
 };
+
+/// Mask of all TCP port bits; `Scan TCP` wipes these before accumulating.
+constexpr uint32_t LAN_PORT_TCP_MASK =
+    (1u << LAN_PORT_SSH)      | (1u << LAN_PORT_TELNET)   | (1u << LAN_PORT_HTTP) |
+    (1u << LAN_PORT_HTTPS)    | (1u << LAN_PORT_SMB)      | (1u << LAN_PORT_RDP)  |
+    (1u << LAN_PORT_HTTP_ALT) | (1u << LAN_PORT_LOCKDOWN) | (1u << LAN_PORT_PRINTER_RAW);
+
+/// Mask of all UDP port bits; `Scan UDP` wipes these before accumulating.
+constexpr uint32_t LAN_PORT_UDP_MASK =
+    (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP);
 
 /// Flags bitfield for LanHost::flags.
 enum LanHostFlag : uint8_t {
@@ -164,14 +183,6 @@ private:
 };
 
 /**
- * Action-menu label for the "scan ports" entry on a host row. Pure and native-testable
- * so the UI just composes from the host's probe state without duplicating the rule.
- */
-inline const char* probeActionLabel(const LanHost& host) {
-    return (host.last_probed_ms == 0) ? "Scan ports" : "Rescan ports";
-}
-
-/**
  * Row/details "open ports" summary text for a host, honouring probe state. Writes into
  * out and returns the number of bytes written (excluding nul). The four states slice-0179
  * ships:
@@ -198,7 +209,9 @@ inline size_t lanHostPortsLabel(const LanHost& host, char* out, size_t out_len) 
     constexpr Entry kNames[] = {
         {LAN_PORT_SSH, "22"}, {LAN_PORT_TELNET, "23"}, {LAN_PORT_HTTP, "80"},
         {LAN_PORT_HTTPS, "443"}, {LAN_PORT_SMB, "445"}, {LAN_PORT_RDP, "3389"},
-        {LAN_PORT_HTTP_ALT, "8080"},
+        {LAN_PORT_HTTP_ALT, "8080"}, {LAN_PORT_LOCKDOWN, "62078"},
+        {LAN_PORT_PRINTER_RAW, "9100"}, {LAN_PORT_MDNS, "mDNS"},
+        {LAN_PORT_SSDP, "SSDP"},
     };
     size_t written = 0;
     out[0] = '\0';

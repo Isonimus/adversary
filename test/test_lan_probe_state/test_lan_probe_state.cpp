@@ -2,9 +2,9 @@
  * @file test_lan_probe_state.cpp
  * @brief Pure tests for the slice-0179 probe-state row labels and action-label helper.
  *
- * Exercises the helpers in `lan_host.h` that drive LanReconScreen row rendering and
- * action-menu composition: `lanHostPortsLabel` and `probeActionLabel`. Covers the four
- * row-label states and the rescan-replaces-mask contract.
+ * Exercises the helper in `lan_host.h` that drives LanReconScreen row rendering:
+ * `lanHostPortsLabel`. Covers the four row-label states and the rescan-replaces-mask
+ * contract. (`probeActionLabel` was retired in slice-0180 with the per-protocol menu.)
  */
 
 #include <unity.h>
@@ -78,13 +78,6 @@ void test_row_label_truncates_safely() {
     TEST_ASSERT_EQUAL_CHAR('\0', out[sizeof(out) - 1]);
 }
 
-void test_action_label_toggle_scan_vs_rescan() {
-    LanHost h = makeHost();
-    TEST_ASSERT_EQUAL_STRING("Scan ports", probeActionLabel(h));
-    h.last_probed_ms = 1;
-    TEST_ASSERT_EQUAL_STRING("Rescan ports", probeActionLabel(h));
-}
-
 void test_rescan_replaces_mask_contract() {
     // Simulate the engine's probeHostAt rescan contract: on entry the mask and banner
     // are wiped before new probes run. The row label after the wipe + a successful
@@ -127,7 +120,6 @@ int main(int, char**) {
     RUN_TEST(test_row_label_no_open_ports);
     RUN_TEST(test_row_label_has_ports);
     RUN_TEST(test_row_label_truncates_safely);
-    RUN_TEST(test_action_label_toggle_scan_vs_rescan);
     RUN_TEST(test_rescan_replaces_mask_contract);
     RUN_TEST(test_row_label_bounds_check);
     return UNITY_END();

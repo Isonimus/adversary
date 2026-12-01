@@ -6,6 +6,7 @@
 #include "lan_probe.h"
 
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 
 #ifdef ESP32
@@ -199,6 +200,89 @@ bool netHttpGet(uint32_t ip_be, uint16_t port, const char* path,
     return parseHttpBanner(buf, static_cast<size_t>(n), banner, banner_len);
 }
 
+bool netUdpProbe(uint32_t ip_be, uint16_t port,
+                 const uint8_t* payload, size_t payload_len,
+                 uint32_t timeout_ms) {
+    int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+
+    sockaddr_in dst{};
+    dst.sin_family      = AF_INET;
+    dst.sin_port        = htons(port);
+    dst.sin_addr.s_addr = ip_be;
+
+    // connect() on a DGRAM socket binds the peer so the kernel can surface ICMP
+    // unreachable as a recv() error, letting us distinguish closed from silent.
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) != 0) {
+        ::close(fd);
+        return false;
+    }
+
+    timeval tv;
+    tv.tv_sec  = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    if (::send(fd, payload, payload_len, 0) < 0) {
+        ::close(fd);
+        return false;
+    }
+
+    uint8_t buf[512];
+    int n = ::recv(fd, buf, sizeof(buf), 0);
+    ::close(fd);
+    // n > 0: real reply.  n == 0: never happens on DGRAM.  n < 0: timeout or ICMP.
+    return n > 0;
+}
+
 #endif // ESP32
+
+// --- Pure payload builders (unit-testable on native) --------------------------
+
+size_t buildMdnsServicesQuery(uint8_t* out, size_t out_len, uint16_t txn_id) {
+    // DNS header (12 B) + QNAME (30 B) + QTYPE/QCLASS (4 B) = 46 B.
+    //   `\x09_services\x07_dns-sd\x04_udp\x05local\x00`  = 30 B
+    static const uint8_t qname[] = {
+        9, '_','s','e','r','v','i','c','e','s',
+        7, '_','d','n','s','-','s','d',
+        4, '_','u','d','p',
+        5, 'l','o','c','a','l',
+        0
+    };
+    constexpr size_t kTotal = 12 + sizeof(qname) + 4;
+    static_assert(kTotal == 46, "mDNS query size pinned at 46 B");
+    if (out_len < kTotal) return 0;
+
+    // Header: id, flags=0 (QR=0 OP=0 RD=0), QDCOUNT=1, rest=0.
+    out[0]  = static_cast<uint8_t>(txn_id >> 8);
+    out[1]  = static_cast<uint8_t>(txn_id & 0xff);
+    out[2]  = 0x00;  // flags hi
+    out[3]  = 0x00;  // flags lo
+    out[4]  = 0x00; out[5]  = 0x01;   // QDCOUNT = 1
+    out[6]  = 0x00; out[7]  = 0x00;   // ANCOUNT
+    out[8]  = 0x00; out[9]  = 0x00;   // NSCOUNT
+    out[10] = 0x00; out[11] = 0x00;   // ARCOUNT
+
+    std::memcpy(out + 12, qname, sizeof(qname));
+
+    uint8_t* tail = out + 12 + sizeof(qname);
+    tail[0] = 0x00; tail[1] = 0x0c;   // QTYPE  = PTR  (12)
+    tail[2] = 0x00; tail[3] = 0x01;   // QCLASS = IN   (1)
+    return kTotal;
+}
+
+size_t buildSsdpMsearch(char* out, size_t out_len, uint32_t ip_be) {
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip_be);
+    int n = std::snprintf(out, out_len,
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST:%u.%u.%u.%u:1900\r\n"
+        "MAN:\"ssdp:discover\"\r\n"
+        "MX:1\r\n"
+        "ST:ssdp:all\r\n"
+        "\r\n",
+        b[0], b[1], b[2], b[3]);
+    if (n <= 0 || static_cast<size_t>(n) >= out_len) return 0;
+    return static_cast<size_t>(n);
+}
 
 } // namespace adversary

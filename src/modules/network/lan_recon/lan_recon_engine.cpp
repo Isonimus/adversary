@@ -34,13 +34,15 @@ constexpr uint32_t kStopBudgetMs           = 1500;
 
 struct ProbePort { uint16_t port; LanProbedPort tag; bool http; };
 constexpr ProbePort kProbePorts[] = {
-    { 22,   LAN_PORT_SSH,      false },
-    { 23,   LAN_PORT_TELNET,   false },
-    { 80,   LAN_PORT_HTTP,     true  },
-    { 443,  LAN_PORT_HTTPS,    false },  // banner grab over TLS is out of scope for Phase 1
-    { 445,  LAN_PORT_SMB,      false },
-    { 3389, LAN_PORT_RDP,      false },
-    { 8080, LAN_PORT_HTTP_ALT, true  },
+    { 22,    LAN_PORT_SSH,          false },
+    { 23,    LAN_PORT_TELNET,       false },
+    { 80,    LAN_PORT_HTTP,         true  },
+    { 443,   LAN_PORT_HTTPS,        false },  // banner grab over TLS is out of scope for Phase 1
+    { 445,   LAN_PORT_SMB,          false },
+    { 3389,  LAN_PORT_RDP,          false },
+    { 8080,  LAN_PORT_HTTP_ALT,     true  },
+    { 62078, LAN_PORT_LOCKDOWN,     false },  // iOS lockdownd (slice-0180)
+    { 9100,  LAN_PORT_PRINTER_RAW,  false },  // JetDirect raw print (slice-0180)
 };
 
 // A single-port cancel latency (one iteration of the probe loop) must fit inside the
@@ -82,7 +84,8 @@ LanReconEngine::LanReconEngine()
       sweep_total_(0),
       cancel_(false),
       cancel_probe_(false),
-      probe_request_(-1),
+      probe_request_tcp_(-1),
+      probe_request_udp_(-1),
       running_(false),
       state_(LanReconState::IDLE)
 #ifdef ESP32
@@ -115,7 +118,8 @@ bool LanReconEngine::start(const char* ssid, uint32_t self_ip_be, uint32_t gatew
     hosts_.clear();
     cancel_.store(false);
     cancel_probe_.store(false);
-    probe_request_.store(-1);
+    probe_request_tcp_.store(-1);
+    probe_request_udp_.store(-1);
     swept_ = 0;
     sweep_total_ = 0;
     self_ip_    = self_ip_be;
@@ -180,13 +184,12 @@ void LanReconEngine::runTask() {
     sweepArp();
 
     // Gateway-only auto-probe (slice-0179): the one host that is almost always worth
-    // probing on first glance. Every other host waits for an operator-triggered
-    // `Scan ports` from the action menu. Enqueue a single request for the gateway's
-    // index if we discovered it.
+    // probing on first glance. TCP-only on sweep complete; the operator picks UDP from
+    // the action menu if they want it.
     if (!cancel_.load()) {
         for (size_t i = 0; i < hosts_.size(); ++i) {
             if (hosts_.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_GATEWAY)) {
-                probe_request_.store(static_cast<int>(i));
+                probe_request_tcp_.store(static_cast<int>(i));
                 break;
             }
         }
@@ -195,14 +198,20 @@ void LanReconEngine::runTask() {
     state_.store(cancel_.load() ? LanReconState::CANCELLED : LanReconState::DONE);
 
     // Idle request-wait loop: the worker lives until stop() so operator-triggered probes
-    // can run on this same task (short, 7 × 300 ms ≈ 2.1 s worst case). A queue would be
-    // speculative generality: single-slot is enough for the one-at-a-time UX.
+    // can run on this same task. TCP slot is drained first (ordering by convenience:
+    // the gateway auto-probe and most manual Inspect flows are TCP, so the typical
+    // case finishes with no UDP wait).
     while (!cancel_.load()) {
-        int idx = probe_request_.exchange(-1);
+        int idx = probe_request_tcp_.exchange(-1);
+        LanProbeScope scope = LanProbeScope::TCP;
+        if (idx < 0) {
+            idx = probe_request_udp_.exchange(-1);
+            scope = LanProbeScope::UDP;
+        }
         if (idx >= 0 && static_cast<size_t>(idx) < hosts_.size()) {
             state_.store(LanReconState::PROBING);
             cancel_probe_.store(false);
-            probeHostAt(idx);
+            probeHostAt(idx, scope);
             state_.store(LanReconState::DONE);
         } else {
             vTaskDelay(pdMS_TO_TICKS(50));
@@ -328,42 +337,78 @@ void LanReconEngine::publishHostUpdate(const LanHost& host) {
     EventBus::getInstance().queue(ev);
 }
 
-void LanReconEngine::probeHostAt(int index) {
+void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
     if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return;
 
-    // Pre-probe wipe + target snapshot under the host lock. During the slow socket work
-    // below, the UI observes probing=1 with mask/banner empty, which is the intended
-    // "probing..." UX state.
+    // Pre-probe: wipe only the bits this scope owns. The other protocol's bits + banner
+    // must survive a per-protocol rescan (slice-0180). Snapshot the target under the
+    // same lock. During the slow socket work below the UI observes probing=1 with the
+    // target's scope-bits zeroed, which is the intended "probing..." UX state.
+    const uint32_t scope_mask =
+        (scope == LanProbeScope::TCP) ? LAN_PORT_TCP_MASK : LAN_PORT_UDP_MASK;
     uint32_t target_ip = 0;
+    uint32_t preserved_other_mask = 0;
     {
         HostsLock lock(this);
         LanHost& host = const_cast<LanHost&>(hosts_.at(static_cast<size_t>(index)));
-        target_ip        = host.ip;
-        host.ports_mask  = 0;
-        host.banner[0]   = '\0';
-        host.probing     = 1;
+        target_ip             = host.ip;
+        host.ports_mask      &= ~scope_mask;
+        preserved_other_mask  = host.ports_mask;
+        if (scope == LanProbeScope::TCP) {
+            // Banner is a TCP-derived field; wipe it only when running the TCP leg.
+            host.banner[0] = '\0';
+        }
+        host.probing = 1;
         publishHostUpdate(host);
     }
 
     // Slow path: no shared memory touched. Locals accumulate the result so the final
-    // commit is a single atomic write under the lock, which also closes the cross-core
-    // reordering gap the adversarial pass flagged (A#3 / B#1).
+    // commit is a single atomic write under the lock.
     uint32_t local_mask = 0;
     char     local_banner[sizeof(LanHost::banner)] = {0};
-    for (const auto& pp : kProbePorts) {
-        if (cancel_.load() || cancel_probe_.load()) break;
-        if (netTcpOpen(target_ip, pp.port, LAN_PROBE_TCP_TIMEOUT_MS)) {
-            local_mask |= (1u << pp.tag);
-            if (pp.http) {
-                char banner[sizeof(local_banner)];
-                if (netHttpGet(target_ip, pp.port, "/", banner, sizeof(banner),
-                               LAN_PROBE_HTTP_TIMEOUT_MS)) {
-                    strncpy(local_banner, banner, sizeof(local_banner) - 1);
-                    local_banner[sizeof(local_banner) - 1] = '\0';
+
+    if (scope == LanProbeScope::TCP) {
+        for (const auto& pp : kProbePorts) {
+            if (cancel_.load() || cancel_probe_.load()) break;
+            if (netTcpOpen(target_ip, pp.port, LAN_PROBE_TCP_TIMEOUT_MS)) {
+                local_mask |= (1u << pp.tag);
+                if (pp.http) {
+                    char banner[sizeof(local_banner)];
+                    if (netHttpGet(target_ip, pp.port, "/", banner, sizeof(banner),
+                                   LAN_PROBE_HTTP_TIMEOUT_MS)) {
+                        strncpy(local_banner, banner, sizeof(local_banner) - 1);
+                        local_banner[sizeof(local_banner) - 1] = '\0';
+                    }
                 }
             }
+            vTaskDelay(pdMS_TO_TICKS(PROBE_INTER_PORT_DELAY_MS));
         }
-        vTaskDelay(pdMS_TO_TICKS(PROBE_INTER_PORT_DELAY_MS));
+    } else {
+        // UDP leg: two service-shaped probes. mDNS/5353 (unicast PTR for
+        // _services._dns-sd._udp.local) and SSDP/1900 (M-SEARCH ssdp:all).
+        // A reply of >= 1 byte that is not an ICMP unreachable sets the bit.
+        if (!cancel_.load() && !cancel_probe_.load()) {
+            uint8_t mdns_payload[48];
+            size_t  mdns_len = buildMdnsServicesQuery(
+                mdns_payload, sizeof(mdns_payload),
+                static_cast<uint16_t>(millis() & 0xffff));
+            if (mdns_len > 0 &&
+                netUdpProbe(target_ip, 5353, mdns_payload, mdns_len,
+                            LAN_PROBE_UDP_TIMEOUT_MS)) {
+                local_mask |= (1u << LAN_PORT_MDNS);
+            }
+        }
+        if (!cancel_.load() && !cancel_probe_.load()) {
+            char ssdp_payload[192];
+            size_t ssdp_len = buildSsdpMsearch(ssdp_payload, sizeof(ssdp_payload),
+                                               target_ip);
+            if (ssdp_len > 0 &&
+                netUdpProbe(target_ip, 1900,
+                            reinterpret_cast<const uint8_t*>(ssdp_payload),
+                            ssdp_len, LAN_PROBE_UDP_TIMEOUT_MS)) {
+                local_mask |= (1u << LAN_PORT_SSDP);
+            }
+        }
     }
 
     // Commit (or revert on cancel) under the lock in one coherent write.
@@ -372,13 +417,18 @@ void LanReconEngine::probeHostAt(int index) {
         LanHost& host = const_cast<LanHost&>(hosts_.at(static_cast<size_t>(index)));
         const bool cancelled = cancel_probe_.load() || cancel_.load();
         if (cancelled) {
-            host.ports_mask     = 0;
-            host.banner[0]      = '\0';
-            host.last_probed_ms = 0;
+            // Restore the other-scope bits that were live before the probe wipe.
+            host.ports_mask = preserved_other_mask;
+            if (scope == LanProbeScope::TCP) {
+                host.banner[0] = '\0';
+            }
+            // last_probed_ms is not advanced on cancel.
         } else {
-            host.ports_mask = local_mask;
-            strncpy(host.banner, local_banner, sizeof(host.banner) - 1);
-            host.banner[sizeof(host.banner) - 1] = '\0';
+            host.ports_mask = preserved_other_mask | local_mask;
+            if (scope == LanProbeScope::TCP) {
+                strncpy(host.banner, local_banner, sizeof(host.banner) - 1);
+                host.banner[sizeof(host.banner) - 1] = '\0';
+            }
             host.last_probed_ms = millis();
             host.last_seen_ms   = millis();
         }
@@ -392,11 +442,18 @@ void LanReconEngine::probeHostAt(int index) {
 // Portable (native-visible) engine surface. These methods touch only atomics and the
 // host table, so they build on native for unit tests even though the worker task that
 // consumes them is ESP32-only.
-bool LanReconEngine::requestProbe(int index) {
+bool LanReconEngine::requestTcpProbe(int index) {
     if (!running_.load()) return false;
     if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return false;
     int expected = -1;
-    return probe_request_.compare_exchange_strong(expected, index);
+    return probe_request_tcp_.compare_exchange_strong(expected, index);
+}
+
+bool LanReconEngine::requestUdpProbe(int index) {
+    if (!running_.load()) return false;
+    if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return false;
+    int expected = -1;
+    return probe_request_udp_.compare_exchange_strong(expected, index);
 }
 
 void LanReconEngine::cancelProbe() {

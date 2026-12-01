@@ -563,6 +563,16 @@ void setup() {
     }
 
     LOG_I("INIT", "Initialization complete. Entering main loop.");
+
+    // One-shot heap probe for slice-0181 BSS-reclaim verification. CSV so the operator
+    // can diff the delta across firmware builds without parsing prose. Also logged on
+    // the first main-loop tick (see g_heapProbeFirstTick below) so the full setup-time
+    // waste (BSS + static ctors + any one-shot allocations during init) is captured.
+#ifdef ESP32
+    LOG_I("HEAP", "HEAP,post_setup,%u,%u",
+          static_cast<unsigned>(ESP.getFreeHeap()),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+#endif
 }
 
 /**
@@ -580,6 +590,17 @@ void navigateToScreen(adversary::ScreenId screen) {
  * @brief Arduino main loop
  */
 void loop() {
+#ifdef ESP32
+    // Match for the post_setup HEAP probe above: first main-loop tick captures the
+    // after-ctors / after-init-events baseline (slice-0181 verification).
+    static bool g_heapProbeFirstTick = true;
+    if (g_heapProbeFirstTick) {
+        g_heapProbeFirstTick = false;
+        LOG_I("HEAP", "HEAP,first_tick,%u,%u",
+              static_cast<unsigned>(ESP.getFreeHeap()),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    }
+#endif
     // Handle input based on current screen
     // Note: M5Cardputer.update() is called inside handleInput for Cardputer
     // M5.update() is only needed for M5StickC

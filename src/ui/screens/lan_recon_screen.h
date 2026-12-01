@@ -61,28 +61,37 @@ public:
     static void setPendingTarget(const LanReconTarget& t);
 
     /**
-     * Enqueue a port-probe against the host with this MAC, if the current LAN recon
-     * session still owns it. Called from the host-details screen's `Rescan ports` action
-     * so it does not need direct access to the engine. Silent no-op if the session is
-     * gone or the MAC is unknown.
+     * Enqueue a TCP or UDP port-probe against the host with this MAC, if the current
+     * LAN recon session still owns it. Called from the host-details screen's
+     * `T: Scan TCP` / `U: Scan UDP` footer bindings so it does not need direct access
+     * to the engine. Silent no-op if the session is gone or the MAC is unknown.
      */
-    static void requestRescanByMac(const uint8_t mac[6]);
+    static void requestTcpProbeByMac(const uint8_t mac[6]);
+    static void requestUdpProbeByMac(const uint8_t mac[6]);
 
 private:
     void drawList(Canvas& canvas);
     void setupActionMenu(const LanHost& host);
     void handleAction(char action);
     void refreshFooter();
+    void rebuildVisible();
+    int  selectedHostIndex(int displayRow);
 
-    // The engine, whitelist cache, target, and sweep-flight flags live in
-    // file-scope session statics (see lan_recon_screen.cpp) so a factory-rebuild
-    // of this screen after a drill-down into the details view comes back to the
-    // same running sweep. Screen-local state is just the UI components and the
-    // subscriptions/redraw flags for the current instance.
+    // The engine, target, and sweep-flight flags live in file-scope session
+    // statics (see lan_recon_screen.cpp) so a factory-rebuild of this screen
+    // after a drill-down into the details view comes back to the same running
+    // sweep. The whitelist cache and the visible-row mapping used to be
+    // file-scope too (slice-0177 scaffold); slice-0181 moved them to instance
+    // members so their BSS cost is paid only while the screen is on screen.
+    // `whitelist_` is rehydrated from SD at every show() so a drill-down
+    // round-trip comes back to a correctly-marked list without extra state.
     ui::FooterHints        footerHints_;
     ui::ActionMenu         actionMenu_;
     ListScrollModel        list_;
     LanHost                contextHost_;
+    LanWhitelist           whitelist_;
+    int                    visibleIndex_[LAN_HOST_TABLE_CAPACITY];
+    int                    visibleCount_;
     uint32_t               discoveredSub_;
     uint32_t               updatedSub_;
     uint32_t               lastRedraw_;

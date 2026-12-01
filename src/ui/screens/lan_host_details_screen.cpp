@@ -26,17 +26,20 @@ namespace {
 LanHost g_pendingHost{};
 bool    g_pendingWhitelisted = false;
 
-struct PortLabel { LanProbedPort tag; const char* name; };
+struct PortLabel { LanProbedPort tag; uint16_t port; const char* name; };
 constexpr PortLabel kPortLabels[] = {
-    {LAN_PORT_SSH,      "SSH"},
-    {LAN_PORT_TELNET,   "Telnet"},
-    {LAN_PORT_HTTP,     "HTTP"},
-    {LAN_PORT_HTTPS,    "HTTPS"},
-    {LAN_PORT_SMB,      "SMB"},
-    {LAN_PORT_RDP,      "RDP"},
-    {LAN_PORT_HTTP_ALT, "HTTP-alt"},
+    {LAN_PORT_SSH,          22,    "SSH"},
+    {LAN_PORT_TELNET,       23,    "Telnet"},
+    {LAN_PORT_HTTP,         80,    "HTTP"},
+    {LAN_PORT_HTTPS,        443,   "HTTPS"},
+    {LAN_PORT_SMB,          445,   "SMB"},
+    {LAN_PORT_RDP,          3389,  "RDP"},
+    {LAN_PORT_HTTP_ALT,     8080,  "HTTP-alt"},
+    {LAN_PORT_LOCKDOWN,     62078, "iOS lockdownd"},
+    {LAN_PORT_PRINTER_RAW,  9100,  "Printer raw"},
+    {LAN_PORT_MDNS,         5353,  "mDNS"},
+    {LAN_PORT_SSDP,         1900,  "SSDP"},
 };
-constexpr uint16_t kPortNumbers[] = {22, 23, 80, 443, 445, 3389, 8080};
 } // namespace
 
 void LanHostDetailsScreen::setPendingHost(const LanHost& host, bool whitelisted) {
@@ -62,8 +65,9 @@ void LanHostDetailsScreen::show() {
     shouldExit_ = false;
     needsRedraw_ = true;
     footerHints_.setHints({
-        {'r', "Rescan ports", true},
-        {'`', "Back",         true},
+        {'t', "Scan TCP", true},
+        {'u', "Scan UDP", true},
+        {'`', "Back",     true},
     });
     footerHints_.setFocus(false);
 
@@ -124,10 +128,9 @@ void LanHostDetailsScreen::buildLines() {
     }
 
     bool any = false;
-    for (size_t i = 0; i < sizeof(kPortLabels) / sizeof(kPortLabels[0]); ++i) {
-        if (host_.ports_mask & (1u << kPortLabels[i].tag)) {
-            push(theme::TEXT_PRIMARY(), "  %u  %s",
-                 kPortNumbers[i], kPortLabels[i].name);
+    for (const auto& pl : kPortLabels) {
+        if (host_.ports_mask & (1u << pl.tag)) {
+            push(theme::TEXT_PRIMARY(), "  %u  %s", pl.port, pl.name);
             any = true;
         }
     }
@@ -186,12 +189,16 @@ bool LanHostDetailsScreen::handleInput(char key) {
             scrollModel_.moveDown();
             needsRedraw_ = true;
             return true;
-        case 'r': case 'R':
-            // Re-run the probe against this host without backing out to the LAN recon
+        case 't': case 'T':
+            // Re-run the TCP probe against this host without backing out to the LAN recon
             // list. The details view keeps showing the snapshot taken at drill-down; the
             // operator presses ESC to return and see the fresh result.
-            LanReconScreen::requestRescanByMac(host_.mac);
-            ToastManager::getInstance().show("rescanning...");
+            LanReconScreen::requestTcpProbeByMac(host_.mac);
+            ToastManager::getInstance().show("scanning TCP...");
+            return true;
+        case 'u': case 'U':
+            LanReconScreen::requestUdpProbeByMac(host_.mac);
+            ToastManager::getInstance().show("scanning UDP...");
             return true;
         case '`':
             shouldExit_ = true;

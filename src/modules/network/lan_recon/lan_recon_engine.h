@@ -32,6 +32,13 @@ enum class LanReconState : uint8_t {
     CANCELLED,
 };
 
+/// Which protocol family a probe request targets. The host's port bitmap holds
+/// both at once; a per-scope rescan wipes only its own bits (slice-0180).
+enum class LanProbeScope : uint8_t {
+    TCP,
+    UDP,
+};
+
 class LanReconEngine {
 public:
     LanReconEngine();
@@ -49,13 +56,20 @@ public:
     void stop();
 
     /**
-     * Request a port-probe against the host at `index`. Single-slot: if a probe
-     * is already in flight the request is dropped and returns false. Idempotent:
-     * requesting the same index twice without intervening completion is a no-op.
-     * Returns true if the request was accepted (worker will service it on its
-     * next tick).
+     * Request a TCP port-probe against the host at `index`. Single-slot per scope:
+     * if a TCP request is already pending the new one is dropped and returns false.
+     * The worker drains the TCP slot before the UDP slot, so a TCP request posted
+     * while a UDP probe is in flight waits for the current probe to finish.
+     * Returns true if the request was accepted.
      */
-    bool requestProbe(int index);
+    bool requestTcpProbe(int index);
+
+    /**
+     * Request a UDP port-probe (mDNS/5353, SSDP/1900) against the host at `index`.
+     * Independent single-slot from `requestTcpProbe`; both can be pending at once
+     * and the worker services TCP first.
+     */
+    bool requestUdpProbe(int index);
 
     /// Cancel the currently-running per-host probe, if any. The sweep is unaffected.
     void cancelProbe();
@@ -93,7 +107,7 @@ private:
     void runTask();
     void sweepArp();
     bool probeOneArp(void* netif_handle, uint32_t target_be, uint32_t timeout_ms);
-    void probeHostAt(int index);
+    void probeHostAt(int index, LanProbeScope scope);
     void publishHostUpdate(const LanHost& host);
 #endif
 
@@ -108,7 +122,8 @@ private:
     uint32_t          sweep_total_;
     std::atomic<bool> cancel_;             // terminate the whole engine (stop())
     std::atomic<bool> cancel_probe_;       // cancel just the current per-host probe
-    std::atomic<int>  probe_request_;      // single-slot pending host index, -1 = none
+    std::atomic<int>  probe_request_tcp_;  // single-slot TCP probe request, -1 = none
+    std::atomic<int>  probe_request_udp_;  // single-slot UDP probe request, -1 = none
     std::atomic<bool> running_;
     std::atomic<LanReconState> state_;
 #ifdef ESP32
