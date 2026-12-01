@@ -171,6 +171,19 @@ public:
         }
     }
 
+    /**
+     * Write the short OUI vendor tag onto an existing row. No-op if the
+     * index is out of range or `vendor` is null. Truncates to the record's
+     * 12-byte field; always nul-terminates.
+     */
+    void setVendor(int index, const char* vendor) {
+        if (index < 0 || static_cast<size_t>(index) >= count_) return;
+        if (!vendor) { hosts_[index].vendor_tag[0] = '\0'; return; }
+        strncpy(hosts_[index].vendor_tag, vendor,
+                sizeof(hosts_[index].vendor_tag) - 1);
+        hosts_[index].vendor_tag[sizeof(hosts_[index].vendor_tag) - 1] = '\0';
+    }
+
     void setFlag(int index, LanHostFlag flag, bool on) {
         if (index < 0 || static_cast<size_t>(index) >= count_) return;
         if (on)  hosts_[index].flags |= static_cast<uint8_t>(flag);

@@ -6,6 +6,7 @@
 #include "lan_recon_engine.h"
 
 #include "lan_probe.h"
+#include "utils/oui_lookup.h"
 #include "core/event_bus.h"
 #include "core/event_data.h"
 
@@ -256,6 +257,17 @@ bool LanReconEngine::probeOneArp(void* netif_handle, uint32_t target_be,
                 inserted  = res.inserted;
                 if (res_index >= 0 && target_be == gateway_ip_) {
                     hosts_.setFlag(res_index, LAN_HOST_FLAG_GATEWAY, true);
+                }
+                // slice-0184: OUI vendor tag on first-insert. Lookup is pure
+                // and ~30-entry bsearch, so running it under the hosts lock
+                // is cheap. Miss leaves the field empty; UI omits the Vendor
+                // line when empty. Real SD-backed table ships with the
+                // surveillance-detector epic.
+                if (inserted && res_index >= 0) {
+                    char vendor[12];
+                    if (lookupOui(reply_mac, vendor, sizeof(vendor))) {
+                        hosts_.setVendor(res_index, vendor);
+                    }
                 }
             }
             if (inserted) {
