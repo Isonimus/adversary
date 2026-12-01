@@ -1,0 +1,203 @@
+/**
+ * @file lan_host_details_screen.cpp
+ * @brief Full-view details for one LAN host (slice-0178).
+ */
+
+#include "lan_host_details_screen.h"
+
+#include "ui/theme.h"
+#include "ui/components/status_bar.h"
+#include "ui/components/scrollable_list.h"
+#include "ui/components/toast_manager.h"
+#include "ui/screens/lan_recon_screen.h"
+#include "config/config.h"
+
+#ifdef ESP32
+#include <Arduino.h>
+#endif
+
+#include <cstdio>
+#include <cstring>
+#include <utility>
+
+namespace adversary {
+
+namespace {
+LanHost g_pendingHost{};
+bool    g_pendingWhitelisted = false;
+
+struct PortLabel { LanProbedPort tag; const char* name; };
+constexpr PortLabel kPortLabels[] = {
+    {LAN_PORT_SSH,      "SSH"},
+    {LAN_PORT_TELNET,   "Telnet"},
+    {LAN_PORT_HTTP,     "HTTP"},
+    {LAN_PORT_HTTPS,    "HTTPS"},
+    {LAN_PORT_SMB,      "SMB"},
+    {LAN_PORT_RDP,      "RDP"},
+    {LAN_PORT_HTTP_ALT, "HTTP-alt"},
+};
+constexpr uint16_t kPortNumbers[] = {22, 23, 80, 443, 445, 3389, 8080};
+} // namespace
+
+void LanHostDetailsScreen::setPendingHost(const LanHost& host, bool whitelisted) {
+    g_pendingHost = host;
+    g_pendingWhitelisted = whitelisted;
+}
+
+LanHostDetailsScreen::LanHostDetailsScreen()
+    : lines_{}, lineColors_{}, lineCount_(0),
+      host_{}, whitelisted_(false),
+      scrollModel_(), footerHints_(),
+      active_(false), shouldExit_(false), needsRedraw_(true) {
+    scrollModel_.setScrollOnly(true);  // read-only info page: scroll, no selection
+}
+
+void LanHostDetailsScreen::show() {
+    host_        = g_pendingHost;
+    whitelisted_ = g_pendingWhitelisted;
+    memset(&g_pendingHost, 0, sizeof(g_pendingHost));
+    g_pendingWhitelisted = false;
+
+    active_ = true;
+    shouldExit_ = false;
+    needsRedraw_ = true;
+    footerHints_.setHints({
+        {'r', "Rescan ports", true},
+        {'`', "Back",         true},
+    });
+    footerHints_.setFocus(false);
+
+    buildLines();
+    scrollModel_.setItemCount(0);
+    scrollModel_.setItemCount(lineCount_);
+}
+
+void LanHostDetailsScreen::hide() {
+    active_ = false;
+}
+
+void LanHostDetailsScreen::buildLines() {
+    lineCount_ = 0;
+    auto push = [this](uint16_t color, const char* fmt, auto&&... args) {
+        if (lineCount_ >= kMaxLines) return;
+        snprintf(lines_[lineCount_], kLineBytes, fmt,
+                 std::forward<decltype(args)>(args)...);
+        lineColors_[lineCount_] = color;
+        ++lineCount_;
+    };
+
+    uint8_t* ip = reinterpret_cast<uint8_t*>(&host_.ip);
+    push(theme::TEXT_PRIMARY(), "IP:  %u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+    push(theme::TEXT_PRIMARY(), "MAC: %02X:%02X:%02X:%02X:%02X:%02X",
+         host_.mac[0], host_.mac[1], host_.mac[2],
+         host_.mac[3], host_.mac[4], host_.mac[5]);
+
+    if (host_.vendor_tag[0]) {
+        push(theme::TEXT_PRIMARY(), "Vendor: %s", host_.vendor_tag);
+    }
+
+    if ((host_.flags & LAN_HOST_FLAG_GATEWAY) || whitelisted_) {
+        char flags[48]; flags[0] = '\0';
+        size_t fl = 0;
+        if (host_.flags & LAN_HOST_FLAG_GATEWAY) {
+            fl += snprintf(flags + fl, sizeof(flags) - fl, "%sGATEWAY", fl ? "  " : "");
+        }
+        if (whitelisted_) {
+            fl += snprintf(flags + fl, sizeof(flags) - fl, "%sWHITELISTED", fl ? "  " : "");
+        }
+        push(theme::ACCENT(), "%s", flags);
+    }
+
+    // Open ports section header reflects probe state (slice-0179).
+    if (host_.probing) {
+        push(theme::TEXT_SECONDARY(), "Open ports (probing...):");
+    } else if (host_.last_probed_ms == 0) {
+        push(theme::TEXT_SECONDARY(), "Open ports (not probed):");
+    } else {
+#ifdef ESP32
+        uint32_t age_s = (millis() - host_.last_probed_ms) / 1000u;
+#else
+        uint32_t age_s = 0;
+#endif
+        push(theme::TEXT_SECONDARY(), "Open ports (scanned %us ago):",
+             static_cast<unsigned>(age_s));
+    }
+
+    bool any = false;
+    for (size_t i = 0; i < sizeof(kPortLabels) / sizeof(kPortLabels[0]); ++i) {
+        if (host_.ports_mask & (1u << kPortLabels[i].tag)) {
+            push(theme::TEXT_PRIMARY(), "  %u  %s",
+                 kPortNumbers[i], kPortLabels[i].name);
+            any = true;
+        }
+    }
+    if (!any) {
+        const char* empty = host_.probing             ? "  probing..."
+                          : host_.last_probed_ms == 0 ? "  (not probed)"
+                                                      : "  (no open ports)";
+        push(theme::TEXT_SECONDARY(), "%s", empty);
+    }
+
+    if (host_.banner[0]) {
+        push(theme::TEXT_SECONDARY(), "");          // blank spacer
+        push(theme::TEXT_SECONDARY(), "Banner:");
+        push(theme::TEXT_PRIMARY(), "%s", host_.banner);
+    }
+}
+
+void LanHostDetailsScreen::render(Canvas& canvas) {
+    if (!active_ || !needsRedraw_) return;
+
+    canvas.fillScreen(theme::BG_PRIMARY());
+    ui::StatusBar::render(canvas, "HOST DETAILS", nullptr);
+
+    const int16_t listTop = config::STATUS_BAR_HEIGHT + 4;
+    const int16_t availableHeight = canvas.height() - listTop - 16;  // footer band
+    const int16_t lineHeight = 12;
+    const int16_t x = 6;
+
+    canvas.setTextSize(1);
+    scrollModel_.setItemCount(lineCount_);
+    ScrollableList::render(canvas, scrollModel_, 0, listTop, canvas.width(),
+        availableHeight, lineHeight,
+        [this, x](Canvas& c, int idx, int16_t rowY, bool /*selected*/) {
+            c.setTextColor(lineColors_[idx]);
+            c.setCursor(x, rowY);
+            c.print(lines_[idx]);
+        });
+
+    footerHints_.render(canvas);
+    needsRedraw_ = false;
+}
+
+bool LanHostDetailsScreen::handleInput(char key) {
+    char action = 0;
+    if (footerHints_.handleInputWithDispatch(key, action)) {
+        if (action) return handleInput(action);
+        needsRedraw_ = true;
+        return true;
+    }
+    switch (key) {
+        case ';': case 'k':
+            scrollModel_.moveUp();
+            needsRedraw_ = true;
+            return true;
+        case '.': case 'j':
+            scrollModel_.moveDown();
+            needsRedraw_ = true;
+            return true;
+        case 'r': case 'R':
+            // Re-run the probe against this host without backing out to the LAN recon
+            // list. The details view keeps showing the snapshot taken at drill-down; the
+            // operator presses ESC to return and see the fresh result.
+            LanReconScreen::requestRescanByMac(host_.mac);
+            ToastManager::getInstance().show("rescanning...");
+            return true;
+        case '`':
+            shouldExit_ = true;
+            return true;
+    }
+    return false;
+}
+
+} // namespace adversary

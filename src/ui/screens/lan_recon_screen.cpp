@@ -1,0 +1,560 @@
+/**
+ * @file lan_recon_screen.cpp
+ * @brief LanReconScreen implementation (slice-0178).
+ */
+
+#include "lan_recon_screen.h"
+
+#include "ui/theme.h"
+#include "ui/components/status_bar.h"
+#include "ui/components/toast_manager.h"
+#include "ui/screen_manager.h"
+#include "ui/screens/lan_host_details_screen.h"
+#include "core/event_bus.h"
+#include "core/event_types.h"
+#include "core/event_data.h"
+#include "modules/network/lan_recon/lan_whitelist_sd.h"
+#include "modules/wifi/wifi_connection.h"
+
+#ifdef ESP32
+#include <Arduino.h>
+#include <WiFi.h>
+#include <lwip/ip_addr.h>
+#endif
+
+#include <cstring>
+
+namespace adversary {
+
+namespace {
+LanReconTarget g_pending{"", "", 0, 0, 0, 0, false};
+
+// Session state survives factory-recreation of LanReconScreen so a drill-down into the
+// host-details screen (or any future child view) comes back to the same running sweep
+// instead of a fresh "associating ..." empty screen. Everything in this block is reset
+// when the screen leaves via ESC (hide() with shouldExit_ true) or when a new target
+// comes in from the WiFi scanner.
+std::unique_ptr<LanReconEngine> g_engine;
+LanReconTarget                  g_sessionTarget{"", "", 0, 0, 0, 0, false};
+LanWhitelist                    g_whitelist{};
+bool                            g_engineStarted = false;
+bool                            g_connectKicked = false;
+bool                            g_assocFailed   = false;
+int                             g_selectedIndex = 0;
+uint32_t                        g_showStartMs   = 0;
+
+void clearSession() {
+    if (g_engine && g_engineStarted) g_engine->stop();
+    g_engine.reset();
+    g_sessionTarget.valid = false;
+    g_engineStarted = false;
+    g_connectKicked = false;
+    g_assocFailed   = false;
+    g_selectedIndex = 0;
+    memset(&g_whitelist, 0, sizeof(g_whitelist));
+}
+
+constexpr uint32_t REDRAW_INTERVAL_MS = 500;
+constexpr uint32_t PROBING_REDRAW_INTERVAL_MS = 150;  // tighter tick so "probing..." feels live
+constexpr uint32_t ASSOC_TIMEOUT_MS   = 12000;
+
+// One file-scope sentinel for the engine-not-yet-created code path. A LanHostTable is
+// ~5.9 KB (64 slots), and the two call sites that used to hold their own function-local
+// kEmpty were paying that twice in BSS for no reason.
+const LanHostTable& emptyHostTable() {
+    static const LanHostTable kEmpty;
+    return kEmpty;
+}
+
+// Visible-index mapping: display-row -> host-table index. Rebuilt on every drawList so
+// LAN_HOST_FLAG_HIDDEN rows (operator "Remove from session") drop out of the list and
+// the arrow selection path without having to shift the underlying table.
+int    g_visibleIndex[LAN_HOST_TABLE_CAPACITY];
+int    g_visibleCount = 0;
+
+void rebuildVisible(const LanHostTable& hosts) {
+    g_visibleCount = 0;
+    for (size_t i = 0; i < hosts.size(); ++i) {
+        if (hosts.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_HIDDEN)) continue;
+        g_visibleIndex[g_visibleCount++] = static_cast<int>(i);
+    }
+}
+
+int selectedHostIndex(const LanHostTable& hosts, int selected) {
+    rebuildVisible(hosts);
+    if (selected < 0 || selected >= g_visibleCount) return -1;
+    return g_visibleIndex[selected];
+}
+
+} // namespace
+
+void LanReconScreen::setPendingTarget(const LanReconTarget& t) { g_pending = t; }
+
+void LanReconScreen::requestRescanByMac(const uint8_t mac[6]) {
+    // Called from the host-details screen's `Rescan ports` action so the operator does
+    // not need to back out to the LAN recon list to re-run a scan. Looks up the host by
+    // MAC (IP can be stale under DHCP; MAC is the stable key the engine already uses) and
+    // enqueues a single-slot probe request. Silent no-op if the session is gone or the
+    // MAC is not present; the caller shows the toast.
+    if (!g_engine) return;
+    LanReconEngine::HostsLock lock(g_engine.get());
+    const auto& hosts = g_engine->hosts();
+    int idx = hosts.findByMac(mac);
+    if (idx < 0) return;
+    g_engine->requestProbe(idx);
+}
+
+LanReconScreen::LanReconScreen()
+    : footerHints_(),
+      actionMenu_(),
+      list_(),
+      contextHost_{},
+      discoveredSub_(0),
+      updatedSub_(0),
+      lastRedraw_(0),
+      active_(false),
+      shouldExit_(false),
+      needsRedraw_(true) {}
+
+LanReconScreen::~LanReconScreen() {
+    // Engine lives in the session statics (g_engine); it survives screen recreation and
+    // only stops when hide() runs with shouldExit_ set, so a factory-rebuild during
+    // drill-down is safe to destruct.
+    if (discoveredSub_) EventBus::getInstance().unsubscribe(discoveredSub_);
+    if (updatedSub_)    EventBus::getInstance().unsubscribe(updatedSub_);
+}
+
+void LanReconScreen::show() {
+    active_ = true;
+    shouldExit_ = false;
+    needsRedraw_ = true;
+
+    footerHints_.setHints({
+        {'\n', "Actions", true},
+        {'`',  "Back",    true},
+    });
+    footerHints_.setFocus(false);
+
+    // A fresh target from the WiFi scanner starts a new session (stops any old engine
+    // and clears cached hosts/whitelist). No pending target means we're returning from
+    // a child view (details screen, etc.); the current session keeps its state.
+    if (g_pending.valid) {
+        clearSession();
+        g_sessionTarget = g_pending;
+        memset(&g_pending, 0, sizeof(g_pending));
+
+        // Hydrate whitelist for this SSID from SD so rows render with the flag set.
+        if (!loadWhitelistForSsid(g_sessionTarget.ssid, g_whitelist)) {
+            memset(&g_whitelist, 0, sizeof(g_whitelist));
+            strncpy(g_whitelist.ssid, g_sessionTarget.ssid,
+                    sizeof(g_whitelist.ssid) - 1);
+        }
+
+#ifdef ESP32
+        // Build the engine after the previous screen's teardown has settled.
+        g_engine.reset(new LanReconEngine());
+        g_showStartMs = millis();
+#endif
+    }
+
+    // Restore selection so returning from details lands on the same row. g_selectedIndex
+    // was stored as a display-row index in hide(), which already accounts for hidden
+    // rows; rebuildVisible gives us the current visible count to clamp against.
+    list_.setItemCount(0);
+    if (g_engine) {
+        LanReconEngine::HostsLock lock(g_engine.get());
+        rebuildVisible(g_engine->hosts());
+        list_.setItemCount(g_visibleCount);
+        for (int i = 0; i < g_selectedIndex && i < g_visibleCount; ++i) {
+            list_.moveDown();
+        }
+    }
+
+    // Subscribe once per show; unsubscribe on hide so navigating away stops redraws.
+    auto& bus = EventBus::getInstance();
+    discoveredSub_ = bus.subscribe(EventType::LAN_HOST_DISCOVERED,
+        [this](const EventData&) { needsRedraw_ = true; });
+    updatedSub_ = bus.subscribe(EventType::LAN_HOST_UPDATED,
+        [this](const EventData&) { needsRedraw_ = true; });
+}
+
+void LanReconScreen::hide() {
+    active_ = false;
+    // Preserve the engine across drill-down navigations. Only tear it down when the user
+    // explicitly left via ESC (shouldExit_ set in handleInput); otherwise the session
+    // keeps running and the next show() reuses it.
+    g_selectedIndex = list_.selectedIndex();
+    if (shouldExit_) {
+        // Fast-cancel any in-flight per-host probe BEFORE clearSession() destroys the
+        // engine. This bounds stop()'s wait to one port iteration (<= 900 ms, static-
+        // asserted against kStopBudgetMs) so the subsequent g_engine.reset() cannot race
+        // a still-running worker and free its backing memory. Adversarial pass A#1 + A#2.
+        if (g_engine) g_engine->cancelProbe();
+        clearSession();
+#ifdef ESP32
+        // Release the STA association when the operator leaves the screen (ADR-0176
+        // caveat 3 / slice-0177 DoD). Do NOT disconnect on a drill-down into the host
+        // details screen: hide() fires there too but shouldExit_ is false, so the
+        // association is preserved across intra-recon navigation.
+        WiFiConnection::getInstance().disconnect();
+#endif
+    }
+
+    auto& bus = EventBus::getInstance();
+    if (discoveredSub_) { bus.unsubscribe(discoveredSub_); discoveredSub_ = 0; }
+    if (updatedSub_)    { bus.unsubscribe(updatedSub_);    updatedSub_    = 0; }
+}
+
+void LanReconScreen::update() {
+    if (!active_) return;
+#ifdef ESP32
+    uint32_t now = millis();
+
+    // Kick the STA join a few ticks after show() so the scanner's deinit (scanDelete +
+    // FreeRTOS cleanup) has fully settled. Calling connect inline in show() still races
+    // with its torn-down scan task and leaves stale task_wdt entries behind.
+    if (!g_connectKicked && g_sessionTarget.valid && (now - g_showStartMs) > 200) {
+        WiFiConnection::getInstance().connect(g_sessionTarget.ssid, g_sessionTarget.password, g_sessionTarget.channel);
+        g_connectKicked = true;
+    }
+
+    // Wait for STA association (we kick connect from this tick loop) then start the
+    // engine using the real IPs the DHCP lease produced. If we never associate within
+    // the window, flag the failure and leave the user to ESC out.
+    if (g_connectKicked && !g_engineStarted && !g_assocFailed && g_sessionTarget.valid && g_engine) {
+        if (WiFiConnection::getInstance().isConnected() &&
+            WiFi.status() == WL_CONNECTED &&
+            WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
+            uint32_t self_be = static_cast<uint32_t>(WiFi.localIP());
+            uint32_t gw_be   = static_cast<uint32_t>(WiFi.gatewayIP());
+            uint32_t mask_be = static_cast<uint32_t>(WiFi.subnetMask());
+            g_engineStarted = g_engine->start(g_sessionTarget.ssid, self_be, gw_be, mask_be);
+            if (!g_engineStarted) {
+                // One-shot failure: avoid a tight retry loop. Engine logs the failing
+                // init step via LOG_W so the console still shows the root cause.
+                g_assocFailed = true;
+            }
+            needsRedraw_ = true;
+        } else if (now - g_showStartMs > ASSOC_TIMEOUT_MS) {
+            g_assocFailed = true;
+            needsRedraw_ = true;
+        }
+    }
+
+    // Tighten the redraw cadence while a probe is in flight so "probing..." updates
+    // feel live; fall back to the slower idle tick once the engine is DONE/SWEEPING.
+    uint32_t interval = REDRAW_INTERVAL_MS;
+    if (g_engine && g_engine->state() == LanReconState::PROBING) {
+        interval = PROBING_REDRAW_INTERVAL_MS;
+    }
+    if (now - lastRedraw_ > interval) {
+        needsRedraw_ = true;
+        lastRedraw_ = now;
+    }
+#endif
+}
+
+void LanReconScreen::refreshFooter() {
+    char right[32];
+    LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
+    const char* label = "IDLE";
+    switch (st) {
+        case LanReconState::SWEEPING:  label = "SWEEP";  break;
+        case LanReconState::PROBING:   label = "PROBE";  break;
+        case LanReconState::DONE:      label = "DONE";   break;
+        case LanReconState::CANCELLED: label = "CANCEL"; break;
+        default: break;
+    }
+    snprintf(right, sizeof(right), "%s %u/%u  %u hosts",
+             label, static_cast<unsigned>((g_engine ? g_engine->swept() : 0u)),
+             static_cast<unsigned>((g_engine ? g_engine->sweepTotal() : 0u)),
+             static_cast<unsigned>(g_engine ? g_engine->hosts().size() : 0u));
+    footerHints_.setRightContent(right);
+}
+
+void LanReconScreen::render(Canvas& canvas) {
+    if (!active_ || !needsRedraw_) return;
+
+    canvas.fillScreen(theme::BG_PRIMARY());
+    ui::StatusBar::render(canvas, "LAN RECON", (g_engine ? g_engine->ssid() : ""));
+
+    drawList(canvas);
+    refreshFooter();
+    footerHints_.render(canvas);
+
+    if (actionMenu_.isVisible()) actionMenu_.render(canvas);
+
+    needsRedraw_ = false;
+}
+
+void LanReconScreen::drawList(Canvas& canvas) {
+    // Take the host lock for the whole render. The callback reads several LanHost fields
+    // per row (ip, mac, vendor_tag, ports_mask, banner, flags, probing, last_probed_ms)
+    // and the worker task on the other core is actively mutating them during a probe.
+    LanReconEngine::HostsLock hostsLock(g_engine.get());
+    const auto& hosts = g_engine ? g_engine->hosts() : emptyHostTable();
+    rebuildVisible(hosts);
+    int startY = config::STATUS_BAR_HEIGHT + 5;
+    const int16_t itemHeight = 22;
+
+    if (g_visibleCount == 0) {
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(20, startY + 40);
+        LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
+        const char* msg = "sweeping /24 ...";
+        if (g_assocFailed)                     msg = "association failed";
+        else if (!g_engineStarted)             msg = "associating ...";
+        else if (st == LanReconState::DONE)   msg = "sweep done, 0 hosts";
+        canvas.print(msg);
+        return;
+    }
+
+    list_.setItemCount(g_visibleCount);
+    ScrollableList::render(canvas, list_, 0, startY, config::SCREEN_WIDTH,
+        ITEMS_PER_PAGE * itemHeight, itemHeight,
+        [&hosts, this](Canvas& c, int row, int16_t y, bool /*selected*/) {
+            int idx = g_visibleIndex[row];
+            const LanHost& h = hosts.at(static_cast<size_t>(idx));
+            bool whitelisted = false;
+            for (uint32_t i = 0; i < g_whitelist.count; ++i) {
+                if (memcmp(g_whitelist.entries[i].mac, h.mac, 6) == 0) {
+                    whitelisted = true; break;
+                }
+            }
+
+            // Left gutter: single-char status mark. 'G' for gateway, '*' whitelisted,
+            // blank otherwise. Uses the same gutter the WiFi/BLE scanners reserve for
+            // their decoration (signal bar, etc.), so indentation stays consistent.
+            c.setTextSize(1);
+            if (hosts.hasFlag(idx, LAN_HOST_FLAG_GATEWAY)) {
+                c.setTextColor(theme::ACCENT());
+                c.setCursor(5, y + 2);
+                c.print('G');
+            } else if (whitelisted) {
+                c.setTextColor(theme::SUCCESS());
+                c.setCursor(5, y + 2);
+                c.print('*');
+            }
+
+            // Primary line: IP + MAC.
+            c.setTextColor(whitelisted ? theme::TEXT_SECONDARY() : theme::TEXT_PRIMARY());
+            uint8_t* ip = reinterpret_cast<uint8_t*>(const_cast<uint32_t*>(&h.ip));
+            char line[48];
+            snprintf(line, sizeof(line), "%u.%u.%u.%u  %02X:%02X:%02X:%02X:%02X:%02X",
+                     ip[0], ip[1], ip[2], ip[3],
+                     h.mac[0], h.mac[1], h.mac[2], h.mac[3], h.mac[4], h.mac[5]);
+            c.setCursor(20, y + 2);
+            c.print(line);
+
+            // Secondary line: probe-state label + banner snippet (both small/dim).
+            // The label covers the four slice-0179 states: probing / not probed /
+            // no open ports / comma-joined port list.
+            char ports[32];
+            lanHostPortsLabel(h, ports, sizeof(ports));
+            c.setTextColor(theme::TEXT_SECONDARY());
+            c.setCursor(20, y + 12);
+            c.print(ports);
+
+            if (h.banner[0]) {
+                char snippet[24];
+                strncpy(snippet, h.banner, sizeof(snippet) - 1);
+                snippet[sizeof(snippet) - 1] = '\0';
+                c.setCursor(config::SCREEN_WIDTH - 24 * theme::FONT_CELL_WIDTH, y + 12);
+                c.print(snippet);
+            }
+        },
+        !footerHints_.hasFocus());
+}
+
+bool LanReconScreen::handleInput(char key) {
+    if (actionMenu_.isVisible()) {
+        if (actionMenu_.handleInput(key)) { needsRedraw_ = true; return true; }
+    }
+
+    char action = 0;
+    if (footerHints_.handleInputWithDispatch(key, action)) {
+        if (action) return handleInput(action);
+        needsRedraw_ = true;
+        return true;
+    }
+
+    const auto& hosts = g_engine ? g_engine->hosts() : emptyHostTable();
+    rebuildVisible(hosts);
+    switch (key) {
+        case ';': case 'k':
+            list_.setItemCount(g_visibleCount);
+            list_.moveUp();
+            needsRedraw_ = true;
+            return true;
+        case '.': case 'j':
+            list_.setItemCount(g_visibleCount);
+            list_.moveDown();
+            needsRedraw_ = true;
+            return true;
+        case '\n': {
+            LanReconEngine::HostsLock lock(g_engine.get());
+            int hostIdx = selectedHostIndex(hosts, list_.selectedIndex());
+            if (hostIdx >= 0) {
+                contextHost_ = hosts.at(static_cast<size_t>(hostIdx));
+                setupActionMenu(contextHost_);
+                actionMenu_.show();
+                needsRedraw_ = true;
+            }
+            return true;
+        }
+        case '`':
+            shouldExit_ = true;
+            return true;
+    }
+    return false;
+}
+
+void LanReconScreen::setupActionMenu(const LanHost& host) {
+    actionMenu_.clearItems();
+    char title[32];
+    uint8_t* ip = reinterpret_cast<uint8_t*>(const_cast<uint32_t*>(&host.ip));
+    snprintf(title, sizeof(title), "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+    actionMenu_.setTitle(title);
+
+    // "Scan ports" / "Rescan ports" sits above Inspect so the most common operator
+    // action is the first row of the menu. Label flips based on the host's probe
+    // history via the pure helper in lan_host.h (slice-0179).
+    actionMenu_.addItem('S', probeActionLabel(host), true);
+    actionMenu_.addItem('I', "Inspect details", true);
+    actionMenu_.addItem('D', "Open in dashboard", true);
+    // Whitelist row flips Add/Remove based on the current entry's state, same pattern
+    // the WiFi scanner uses for Connect/Disconnect.
+    bool whitelisted = false;
+    for (uint32_t i = 0; i < g_whitelist.count; ++i) {
+        if (memcmp(g_whitelist.entries[i].mac, host.mac, 6) == 0) {
+            whitelisted = true;
+            break;
+        }
+    }
+    if (whitelisted) {
+        actionMenu_.addItem('W', "Remove from whitelist", true);
+    } else {
+        actionMenu_.addItem('W', "Add to whitelist", true);
+    }
+    actionMenu_.addItem('X', "Remove from session", true);
+
+    actionMenu_.setOnAction([this](char a) { handleAction(a); });
+    actionMenu_.setOnDismiss([this]() { needsRedraw_ = true; });
+}
+
+void LanReconScreen::handleAction(char action) {
+    switch (action) {
+        case 'S': case 's': {
+            // Scan/rescan ports on the selected host. Engine is single-slot: a request
+            // while a probe is already running is dropped (true second press toasts).
+            if (!g_engine) break;
+            int idx;
+            {
+                LanReconEngine::HostsLock lock(g_engine.get());
+                idx = selectedHostIndex(g_engine->hosts(), list_.selectedIndex());
+            }
+            if (idx < 0) break;
+            if (g_engine->requestProbe(idx)) {
+                ToastManager::getInstance().show(
+                    probeActionLabel(contextHost_)[0] == 'R' ? "rescanning..." : "scanning...");
+            } else {
+                ToastManager::getInstance().show("probe busy");
+            }
+            break;
+        }
+        case 'I': case 'i': {
+            // Inspect details: stage the host for the details screen and queue a navigation
+            // event. Main.cpp's launchLanRecon handler routes to LAN_HOST_DETAILS after this
+            // call stack unwinds, so no setActiveScreen-mid-callback UAF.
+            bool whitelisted = false;
+            for (uint32_t i = 0; i < g_whitelist.count; ++i) {
+                if (memcmp(g_whitelist.entries[i].mac, contextHost_.mac, 6) == 0) {
+                    whitelisted = true;
+                    break;
+                }
+            }
+            LanHostDetailsScreen::setPendingHost(contextHost_, whitelisted);
+            EventData evt(EventType::LAN_RECON_TARGET_SELECTED);
+            evt.payload.attackTarget.targetScreen = static_cast<int16_t>(ScreenId::LAN_HOST_DETAILS);
+            memcpy(evt.payload.attackTarget.bssid, contextHost_.mac, 6);
+            strncpy(evt.payload.attackTarget.ssid, (g_engine ? g_engine->ssid() : ""), 32);
+            evt.payload.attackTarget.ssid[32] = '\0';
+            evt.payload.attackTarget.channel = 0;
+            EventBus::getInstance().queue(evt);
+            break;
+        }
+        case 'D': case 'd':
+            // Dashboard push lives with the dashboard LAN table (follow-up slice); the
+            // engine's LAN_HOST_* events already feed it once that lands.
+            ToastManager::getInstance().show("dashboard push: pending");
+            break;
+        case 'W': case 'w': {
+            // Toggle whitelist membership for this MAC, persist to SD. On present, drop
+            // the entry (compacting the array by moving the last entry into the slot).
+            int found = -1;
+            for (uint32_t i = 0; i < g_whitelist.count; ++i) {
+                if (memcmp(g_whitelist.entries[i].mac, contextHost_.mac, 6) == 0) {
+                    found = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (found >= 0) {
+                uint32_t last = g_whitelist.count - 1;
+                if (static_cast<uint32_t>(found) != last) {
+                    g_whitelist.entries[found] = g_whitelist.entries[last];
+                }
+                memset(&g_whitelist.entries[last], 0, sizeof(g_whitelist.entries[last]));
+                g_whitelist.count = last;
+                if (saveWhitelist(g_whitelist)) {
+                    ToastManager::getInstance().show("removed from whitelist");
+                } else {
+                    ToastManager::getInstance().show("SD write failed");
+                }
+            } else if (g_whitelist.count < LAN_WHITELIST_ENTRIES_MAX) {
+                LanWhitelistEntry& e = g_whitelist.entries[g_whitelist.count++];
+                memcpy(e.mac, contextHost_.mac, 6);
+                e.ip_at_entry = contextHost_.ip;
+                e.note[0] = '\0';
+#ifdef ESP32
+                e.added_at_epoch = static_cast<uint32_t>(time(nullptr));
+#else
+                e.added_at_epoch = 0;
+#endif
+                strncpy(g_whitelist.ssid, (g_engine ? g_engine->ssid() : ""), sizeof(g_whitelist.ssid) - 1);
+                if (saveWhitelist(g_whitelist)) {
+                    ToastManager::getInstance().show("whitelisted");
+                } else {
+                    ToastManager::getInstance().show("SD write failed");
+                }
+            } else {
+                ToastManager::getInstance().show("whitelist full");
+            }
+            break;
+        }
+        case 'X': case 'x': {
+            // Drop this host from the current session view; MAC can reappear on rediscovery.
+            // The engine owns a mutable table; we flip LAN_HOST_FLAG_HIDDEN rather than
+            // shifting storage so indices stay stable for the probe loop. drawList and
+            // selection skip rows carrying this flag via rebuildVisible().
+            if (g_engine) {
+                LanReconEngine::HostsLock lock(g_engine.get());
+                int idx = selectedHostIndex(g_engine->hosts(), list_.selectedIndex());
+                if (idx >= 0) {
+                    g_engine->hostsMutable().setFlag(idx, LAN_HOST_FLAG_HIDDEN, true);
+                    rebuildVisible(g_engine->hosts());
+                    list_.setItemCount(g_visibleCount);
+                    // Clamp the selection to the new (shorter) visible list so the
+                    // cursor does not end up past the last visible row.
+                    while (list_.selectedIndex() >= g_visibleCount && g_visibleCount > 0) {
+                        list_.moveUp();
+                    }
+                }
+            }
+            ToastManager::getInstance().show("hidden from session");
+            break;
+        }
+    }
+    needsRedraw_ = true;
+}
+
+} // namespace adversary

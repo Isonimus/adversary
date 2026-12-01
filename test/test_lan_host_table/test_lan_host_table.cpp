@@ -16,7 +16,10 @@ void setUp(void) {}
 void tearDown(void) {}
 
 void test_host_size_pinned() {
-    TEST_ASSERT_EQUAL_UINT32(88, sizeof(LanHost));
+    // Grew from 88 to 92 B in slice-0179 with the addition of `last_probed_ms` (4 B)
+    // and `probing` (1 B, with 2 B tail padding reclaimed by shrinking the trailing
+    // `_pad` block). 64 slots * 92 B = 5888 B host table, still well inside budget.
+    TEST_ASSERT_EQUAL_UINT32(92, sizeof(LanHost));
 }
 
 void test_upsert_arp_inserts_on_first_sight() {

@@ -100,6 +100,8 @@ private:
     void applySort();
     void setupActionMenu();
     void handleAction(char action);
+    void launchLanReconForSelectedNetwork();
+    void queueLanReconTarget(const char* password);
     
     WiFiScanner& m_scanner;
     // Selection + scroll window for the network list (slice-0062). Item count is kept in sync

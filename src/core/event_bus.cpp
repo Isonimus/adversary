@@ -45,6 +45,7 @@ const char* eventTypeToString(EventType type) {
         case EventType::BEACON_SPAM_TICK:      return "BEACON_SPAM_TICK";
         case EventType::PROBE_FLOOD_TICK:      return "PROBE_FLOOD_TICK";
         case EventType::ATTACK_TARGET_SELECTED: return "ATTACK_TARGET_SELECTED";
+        case EventType::LAN_RECON_TARGET_SELECTED: return "LAN_RECON_TARGET_SELECTED";
         
         // Handshake
         case EventType::HANDSHAKE_CAPTURED:    return "HANDSHAKE_CAPTURED";

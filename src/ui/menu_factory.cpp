@@ -46,6 +46,9 @@ std::vector<MenuItem> buildRootMenuItems() {
         MenuItem::action("Probe Flood", ACTION_PROBE_FLOOD, 'f'),
         MenuItem::action("Evil Twin AP", ACTION_EVIL_TWIN, 'e'),
         MenuItem::action("Karma AP", ACTION_KARMA_AP, 'k'),
+        // LAN recon is per-AP: the entry routes to the scanner with an info toast
+        // explaining the "pick AP → ENTER menu → LAN recon" path (slice-0178).
+        MenuItem::action("LAN Recon", ACTION_LAN_RECON, 'n'),
 
         MenuItem::separator(),
         // Data: browse/manage what the recon and attacks produced. Captures is a pure browser

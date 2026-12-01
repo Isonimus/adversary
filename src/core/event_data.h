@@ -162,7 +162,7 @@ struct ScreenEventData {
 struct LanHostEventData {
     char     ssid[33];
     uint8_t  mac[6];
-    uint32_t ip;             // host-order IPv4
+    uint32_t ip;             // network-order IPv4 (matches LanHost::ip; UI reads bytes directly)
     uint32_t ports_mask;     // bit per LanProbedPort
     char     banner[48];     // latest banner snippet, may be empty
 };

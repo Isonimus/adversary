@@ -95,6 +95,7 @@ re-scan), **Server** (dashboard), **Settings**, and **About**.
 - **Wardriving** - GPS-integrated mapping of **WiFi and BLE** observations, with CSV/KML export and **WiGLE** upload.
 - **Traffic Proxy** - Real-time DNS/HTTP/HTTPS metadata capture from Evil Twin victims.
 - **Captures Browser** - Manage Handshakes/Packets/Credentials, with cloud-cracking status and a bulk **"Sync all new"** action across every configured cracking service.
+- **LAN Recon** - Post-association /24 discovery for an AP we hold the PSK to (saved network or cracked by WPA-SEC / pwncrack): STA-join, lwIP ARP sweep with a gateway early-ping and a two-pass retry, per-host TCP probes on a small fixed port set (SSH/Telnet/HTTP/HTTPS/SMB/RDP/HTTP-alt) with HTTP banner grabs, scrollable host list with open-ports summary and vendor tag, host-details drill-down (full ports, flags, banner, "scanned N s ago"), per-host "Scan ports" / "Rescan ports" on demand, and an SSID-keyed whitelist persisted to SD.
 
 ### BLE (Bluetooth Low Energy)
 - **BLE Scanner** - Real-time discovery and RSSI tracking of BLE peripherals, with a proximity tracker to hunt a chosen device by signal (live meter + closer/farther direction).

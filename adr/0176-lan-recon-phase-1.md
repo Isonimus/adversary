@@ -217,3 +217,25 @@ they are called out here so future decisions do not quietly violate them.
   v0.13.0 codename will cover this family.
 - `slices/0177-lan-recon-phase-1.md` — the implementation slice (to be written
   next, before code).
+
+## Amendment — 2026-11-30 (pivot: L2 path)
+
+The decision above mandates `esp_vfs_l2tap` as the L2 path for the ARP sweep.
+Slice-0178 pivoted off it. The Arduino-ESP32 prebuilt libs this firmware
+links against strip `esp_vfs_l2tap`: their default sdkconfig turns
+`CONFIG_ESP_NETIF_L2_TAP` off, so `esp_vfs_l2tap_intf_register` is a linker
+undefined. The engine shipped on lwIP etharp directly (`etharp_request` to
+kick, `etharp_find_addr` to read the cache), which gives the same /24
+discovery result with no raw-TX surface.
+
+Pure `lan_arp_frame` codec stays in-tree for the day we can re-introduce raw
+L2. Phase 2 (fake-service responders, poisoned ARP replies) and Phase 3
+(frame rewrite between associated clients) need it. Rebuilding the libs
+fork with `CONFIG_ESP_NETIF_L2_TAP=y` is tracked in LEDGER; when it lands,
+the engine's sweep reverts to the raw-ARP path and a follow-up ADR amends
+item 3 above in turn.
+
+This amendment changes the implementation of decision item 3, not the
+contract: the engine still owns the ARP sweep behind a single seam, still
+exposes the same `LanHost` row to callers, and still refuses to
+promisc-sniff while associated. Caveats 1-6 stand unchanged.

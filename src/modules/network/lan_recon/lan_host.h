@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace adversary {
@@ -32,31 +33,44 @@ enum LanHostFlag : uint8_t {
     LAN_HOST_FLAG_GATEWAY     = 1u << 0,
     LAN_HOST_FLAG_SELF        = 1u << 1,
     LAN_HOST_FLAG_WHITELISTED = 1u << 2,
+    /// Operator-chosen "Remove from session": the row is kept in the table (so a
+    /// later rediscovery still de-dupes by MAC), but hidden from the list and
+    /// selection path. Dedicated flag so LAN_HOST_FLAG_SELF keeps its original
+    /// "this is our own station" semantics without overload.
+    LAN_HOST_FLAG_HIDDEN      = 1u << 3,
 };
 
 /**
- * One host on the current /24. Size pinned at 88 B so a worst-case /24 table of
- * 254 hosts stays under ~22.4 KB (ADR-0176 RAM budget).
+ * One host on the current /24. Size pinned at 92 B. The capacity below (not 254)
+ * caps the table at a safe heap slot — see LAN_HOST_TABLE_CAPACITY for why.
  */
 struct LanHost {
-    uint32_t ip;                 // 4   host-order IPv4
+    uint32_t ip;                 // 4   network-order IPv4 (stored as target_be; UI reads via byte-pointer)
     uint8_t  mac[6];             // 6
     char     vendor_tag[12];     // 12  short OUI vendor tag, nul-terminated
     uint32_t first_seen_ms;      // 4   millis()
     uint32_t last_seen_ms;       // 4
     uint32_t ports_mask;         // 4   bit per LanProbedPort
+    uint32_t last_probed_ms;     // 4   millis() of the last probe completion, 0 if never
     char     banner[48];         // 48  first banner snippet (Server header / title)
     uint8_t  flags;              // 1   LanHostFlag bitfield
-    uint8_t  _pad[3];            // 3   align the record to 88 B
+    uint8_t  probing;            // 1   non-zero while a probe is in flight for this host
+    uint8_t  _pad[2];            // 2   align the record to 92 B
 };
 // Layout: ip(4) mac(6) vendor_tag(12) <implicit 2 B pad for uint32_t align>
-//         first_seen(4) last_seen(4) ports_mask(4) banner(48) flags(1) _pad(3) = 88 B.
-static_assert(sizeof(LanHost) == 88, "LanHost size pinned for /24 RAM budget");
+//         first_seen(4) last_seen(4) ports_mask(4) last_probed_ms(4) banner(48)
+//         flags(1) probing(1) _pad(2) = 92 B.
+static_assert(sizeof(LanHost) == 92, "LanHost size pinned for /24 RAM budget");
 
-/// Hard cap on hosts in a single scan session. /24 worst case is 254 usable
-/// addresses, so 256 covers that plus a small safety margin without risking
-/// the 24 KB envelope.
-constexpr size_t LAN_HOST_TABLE_CAPACITY = 256;
+/// Hard cap on hosts in a single scan session. A full /24 (254 usable addresses)
+/// would want 254 slots, but 254 × 88 B = 22.4 KB and reserving that inline as a
+/// screen-owned member fights a freshly-released canvas and the WiFi stack for a
+/// 22 KB contiguous heap slot — on the real device that slot overlaps memory the
+/// task_wdt list still owns, and zeroing it in the ctor corrupts IDLE0 (observed
+/// as a Stack-canary panic the moment LanReconScreen is created). 64 is enough
+/// for every home /24 we have ever seen; hosts past that are dropped with the
+/// "table full" signal from upsertArp.
+constexpr size_t LAN_HOST_TABLE_CAPACITY = 64;
 
 /**
  * Bounded host table. Keyed by MAC on insert; IP alone is advisory because DHCP
@@ -107,7 +121,9 @@ public:
         h.first_seen_ms = now_ms;
         h.last_seen_ms = now_ms;
         h.ports_mask = 0;
+        h.last_probed_ms = 0;
         h.flags = 0;
+        h.probing = 0;
         h.banner[0] = '\0';
         h.vendor_tag[0] = '\0';
         int idx = static_cast<int>(count_);
@@ -146,5 +162,54 @@ private:
     LanHost hosts_[LAN_HOST_TABLE_CAPACITY];
     size_t  count_;
 };
+
+/**
+ * Action-menu label for the "scan ports" entry on a host row. Pure and native-testable
+ * so the UI just composes from the host's probe state without duplicating the rule.
+ */
+inline const char* probeActionLabel(const LanHost& host) {
+    return (host.last_probed_ms == 0) ? "Scan ports" : "Rescan ports";
+}
+
+/**
+ * Row/details "open ports" summary text for a host, honouring probe state. Writes into
+ * out and returns the number of bytes written (excluding nul). The four states slice-0179
+ * ships:
+ *   - probing != 0           → "probing..."
+ *   - last_probed_ms == 0    → "(not probed)"
+ *   - mask == 0 (and probed) → "(no open ports)"
+ *   - otherwise              → comma-joined numeric port list, e.g. "22,80,443"
+ */
+inline size_t lanHostPortsLabel(const LanHost& host, char* out, size_t out_len) {
+    if (!out || out_len == 0) return 0;
+    if (host.probing) {
+        int n = snprintf(out, out_len, "probing...");
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    if (host.last_probed_ms == 0) {
+        int n = snprintf(out, out_len, "(not probed)");
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    if (host.ports_mask == 0) {
+        int n = snprintf(out, out_len, "(no open ports)");
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    struct Entry { LanProbedPort tag; const char* name; };
+    constexpr Entry kNames[] = {
+        {LAN_PORT_SSH, "22"}, {LAN_PORT_TELNET, "23"}, {LAN_PORT_HTTP, "80"},
+        {LAN_PORT_HTTPS, "443"}, {LAN_PORT_SMB, "445"}, {LAN_PORT_RDP, "3389"},
+        {LAN_PORT_HTTP_ALT, "8080"},
+    };
+    size_t written = 0;
+    out[0] = '\0';
+    for (const auto& e : kNames) {
+        if (!(host.ports_mask & (1u << e.tag))) continue;
+        int n = snprintf(out + written, out_len - written, "%s%s",
+                         written ? "," : "", e.name);
+        if (n <= 0 || static_cast<size_t>(n) >= out_len - written) break;
+        written += static_cast<size_t>(n);
+    }
+    return written;
+}
 
 } // namespace adversary
