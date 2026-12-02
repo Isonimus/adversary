@@ -1,0 +1,247 @@
+/**
+ * @file lan_host.h
+ * @brief LAN host record and host table (slice-0177, ADR-0176).
+ *
+ * Pure-data layer of LAN recon Phase 1: the per-host struct the ARP sweep and port
+ * probes merge into, and a bounded /24 table that owns the rows. No radio, no SD,
+ * no sockets here, so this layer compiles on native and is unit-tested directly.
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+namespace adversary {
+
+/// Ports probed per host. Bit index in `LanHost::ports_mask`. TCP bits are
+/// probed by `Scan TCP`, UDP bits by `Scan UDP` (slice-0180); the two sets
+/// are orthogonal and the mask holds both at once.
+enum LanProbedPort : uint8_t {
+    // --- TCP ports (bits 0..8) ---
+    LAN_PORT_SSH         = 0,   // 22/tcp
+    LAN_PORT_TELNET      = 1,   // 23/tcp
+    LAN_PORT_HTTP        = 2,   // 80/tcp
+    LAN_PORT_HTTPS       = 3,   // 443/tcp
+    LAN_PORT_SMB         = 4,   // 445/tcp
+    LAN_PORT_RDP         = 5,   // 3389/tcp
+    LAN_PORT_HTTP_ALT    = 6,   // 8080/tcp
+    LAN_PORT_LOCKDOWN    = 7,   // 62078/tcp  iOS lockdownd (slice-0180)
+    LAN_PORT_PRINTER_RAW = 8,   // 9100/tcp   JetDirect/raw print (slice-0180)
+    LAN_PORT_RTSP        = 9,   // 554/tcp    IP camera RTSP (slice-0183)
+    LAN_PORT_VNC         = 10,  // 5900/tcp   VNC remote-control (slice-0183)
+    LAN_PORT_TCP_LAST    = 10,  // highest TCP bit index (inclusive)
+    // --- UDP ports (bits 11..12) ---
+    LAN_PORT_MDNS        = 11,  // 5353/udp   mDNS (slice-0180)
+    LAN_PORT_SSDP        = 12,  // 1900/udp   SSDP (slice-0180)
+    LAN_PORT_COUNT       = 13
+};
+
+/// Mask of all TCP port bits; `Scan TCP` wipes these before accumulating.
+constexpr uint32_t LAN_PORT_TCP_MASK =
+    (1u << LAN_PORT_SSH)      | (1u << LAN_PORT_TELNET)   | (1u << LAN_PORT_HTTP) |
+    (1u << LAN_PORT_HTTPS)    | (1u << LAN_PORT_SMB)      | (1u << LAN_PORT_RDP)  |
+    (1u << LAN_PORT_HTTP_ALT) | (1u << LAN_PORT_LOCKDOWN) | (1u << LAN_PORT_PRINTER_RAW) |
+    (1u << LAN_PORT_RTSP)     | (1u << LAN_PORT_VNC);
+
+/// Mask of all UDP port bits; `Scan UDP` wipes these before accumulating.
+constexpr uint32_t LAN_PORT_UDP_MASK =
+    (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP);
+
+/// Flags bitfield for LanHost::flags.
+enum LanHostFlag : uint8_t {
+    LAN_HOST_FLAG_GATEWAY     = 1u << 0,
+    LAN_HOST_FLAG_SELF        = 1u << 1,
+    LAN_HOST_FLAG_WHITELISTED = 1u << 2,
+    /// Operator-chosen "Remove from session": the row is kept in the table (so a
+    /// later rediscovery still de-dupes by MAC), but hidden from the list and
+    /// selection path. Dedicated flag so LAN_HOST_FLAG_SELF keeps its original
+    /// "this is our own station" semantics without overload.
+    LAN_HOST_FLAG_HIDDEN      = 1u << 3,
+};
+
+/**
+ * One host on the current /24. Size pinned at 92 B. The capacity below (not 254)
+ * caps the table at a safe heap slot — see LAN_HOST_TABLE_CAPACITY for why.
+ */
+struct LanHost {
+    uint32_t ip;                 // 4   network-order IPv4 (stored as target_be; UI reads via byte-pointer)
+    uint8_t  mac[6];             // 6
+    char     vendor_tag[12];     // 12  short OUI vendor tag, nul-terminated
+    uint32_t first_seen_ms;      // 4   millis()
+    uint32_t last_seen_ms;       // 4
+    uint32_t ports_mask;         // 4   bit per LanProbedPort
+    uint32_t last_probed_ms;     // 4   millis() of the last probe completion, 0 if never
+    char     banner[48];         // 48  first banner snippet (Server header / title)
+    char     name[24];           // 24  SSDP friendly name / mDNS instance (slice-0182)
+    uint8_t  flags;              // 1   LanHostFlag bitfield
+    uint8_t  probing;            // 1   non-zero while a probe is in flight for this host
+    uint8_t  _pad[2];            // 2   align the record to 116 B
+};
+// Layout: ip(4) mac(6) vendor_tag(12) <implicit 2 B pad for uint32_t align>
+//         first_seen(4) last_seen(4) ports_mask(4) last_probed_ms(4) banner(48)
+//         name(24) flags(1) probing(1) _pad(2) = 116 B.
+static_assert(sizeof(LanHost) == 116, "LanHost size pinned for /24 RAM budget (slice-0182)");
+
+/// Hard cap on hosts in a single scan session. A full /24 (254 usable addresses)
+/// would want 254 slots, but 254 × 88 B = 22.4 KB and reserving that inline as a
+/// screen-owned member fights a freshly-released canvas and the WiFi stack for a
+/// 22 KB contiguous heap slot — on the real device that slot overlaps memory the
+/// task_wdt list still owns, and zeroing it in the ctor corrupts IDLE0 (observed
+/// as a Stack-canary panic the moment LanReconScreen is created). 64 is enough
+/// for every home /24 we have ever seen; hosts past that are dropped with the
+/// "table full" signal from upsertArp.
+constexpr size_t LAN_HOST_TABLE_CAPACITY = 64;
+
+/**
+ * Bounded host table. Keyed by MAC on insert; IP alone is advisory because DHCP
+ * can reassign it. Storage is a plain array to keep the memory shape predictable
+ * on the ESP32 heap.
+ */
+class LanHostTable {
+public:
+    LanHostTable() : count_(0) { memset(hosts_, 0, sizeof(hosts_)); }
+
+    size_t size() const { return count_; }
+    bool   empty() const { return count_ == 0; }
+    bool   full() const  { return count_ >= LAN_HOST_TABLE_CAPACITY; }
+
+    const LanHost* data() const { return hosts_; }
+    const LanHost& at(size_t index) const { return hosts_[index]; }
+
+    void clear() { count_ = 0; memset(hosts_, 0, sizeof(hosts_)); }
+
+    /**
+     * Find host index by MAC. Returns -1 if absent.
+     */
+    int findByMac(const uint8_t mac[6]) const {
+        for (size_t i = 0; i < count_; ++i) {
+            if (memcmp(hosts_[i].mac, mac, 6) == 0) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    /**
+     * Upsert from an ARP discovery. Returns {index, inserted}: inserted=true
+     * when this MAC is first-seen. first_seen_ms is set only on insert;
+     * last_seen_ms and ip are always refreshed. Returns index=-1 if the table
+     * is full and the MAC is not already present.
+     */
+    struct UpsertResult { int index; bool inserted; };
+    UpsertResult upsertArp(const uint8_t mac[6], uint32_t ip, uint32_t now_ms) {
+        int existing = findByMac(mac);
+        if (existing >= 0) {
+            hosts_[existing].ip = ip;
+            hosts_[existing].last_seen_ms = now_ms;
+            return { existing, false };
+        }
+        if (full()) return { -1, false };
+        LanHost& h = hosts_[count_];
+        memcpy(h.mac, mac, 6);
+        h.ip = ip;
+        h.first_seen_ms = now_ms;
+        h.last_seen_ms = now_ms;
+        h.ports_mask = 0;
+        h.last_probed_ms = 0;
+        h.flags = 0;
+        h.probing = 0;
+        h.banner[0] = '\0';
+        h.name[0]   = '\0';
+        h.vendor_tag[0] = '\0';
+        int idx = static_cast<int>(count_);
+        ++count_;
+        return { idx, true };
+    }
+
+    /**
+     * Merge a probe result into an existing host. OR the port bit into the mask;
+     * last-writer-wins on the banner (the field is small, so the latest probe's
+     * snippet is fine). No-op if the index is out of range.
+     */
+    void mergeProbe(int index, LanProbedPort port, const char* banner, uint32_t now_ms) {
+        if (index < 0 || static_cast<size_t>(index) >= count_) return;
+        LanHost& h = hosts_[index];
+        h.ports_mask |= (1u << static_cast<uint32_t>(port));
+        h.last_seen_ms = now_ms;
+        if (banner && banner[0] != '\0') {
+            strncpy(h.banner, banner, sizeof(h.banner) - 1);
+            h.banner[sizeof(h.banner) - 1] = '\0';
+        }
+    }
+
+    /**
+     * Write the short OUI vendor tag onto an existing row. No-op if the
+     * index is out of range or `vendor` is null. Truncates to the record's
+     * 12-byte field; always nul-terminates.
+     */
+    void setVendor(int index, const char* vendor) {
+        if (index < 0 || static_cast<size_t>(index) >= count_) return;
+        if (!vendor) { hosts_[index].vendor_tag[0] = '\0'; return; }
+        strncpy(hosts_[index].vendor_tag, vendor,
+                sizeof(hosts_[index].vendor_tag) - 1);
+        hosts_[index].vendor_tag[sizeof(hosts_[index].vendor_tag) - 1] = '\0';
+    }
+
+    void setFlag(int index, LanHostFlag flag, bool on) {
+        if (index < 0 || static_cast<size_t>(index) >= count_) return;
+        if (on)  hosts_[index].flags |= static_cast<uint8_t>(flag);
+        else     hosts_[index].flags &= static_cast<uint8_t>(~flag);
+    }
+
+    bool hasFlag(int index, LanHostFlag flag) const {
+        if (index < 0 || static_cast<size_t>(index) >= count_) return false;
+        return (hosts_[index].flags & static_cast<uint8_t>(flag)) != 0;
+    }
+
+private:
+    LanHost hosts_[LAN_HOST_TABLE_CAPACITY];
+    size_t  count_;
+};
+
+/**
+ * Row/details "open ports" summary text for a host, honouring probe state. Writes into
+ * out and returns the number of bytes written (excluding nul). The four states slice-0179
+ * ships:
+ *   - probing != 0           → "probing..."
+ *   - last_probed_ms == 0    → "(not probed)"
+ *   - mask == 0 (and probed) → "(no open ports)"
+ *   - otherwise              → comma-joined numeric port list, e.g. "22,80,443"
+ */
+inline size_t lanHostPortsLabel(const LanHost& host, char* out, size_t out_len) {
+    if (!out || out_len == 0) return 0;
+    if (host.probing) {
+        int n = snprintf(out, out_len, "probing...");
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    if (host.last_probed_ms == 0) {
+        int n = snprintf(out, out_len, "(not probed)");
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    if (host.ports_mask == 0) {
+        int n = snprintf(out, out_len, "(no open ports)");
+        return n > 0 ? static_cast<size_t>(n) : 0;
+    }
+    struct Entry { LanProbedPort tag; const char* name; };
+    constexpr Entry kNames[] = {
+        {LAN_PORT_SSH, "22"}, {LAN_PORT_TELNET, "23"}, {LAN_PORT_HTTP, "80"},
+        {LAN_PORT_HTTPS, "443"}, {LAN_PORT_SMB, "445"}, {LAN_PORT_RDP, "3389"},
+        {LAN_PORT_HTTP_ALT, "8080"}, {LAN_PORT_LOCKDOWN, "62078"},
+        {LAN_PORT_PRINTER_RAW, "9100"}, {LAN_PORT_RTSP, "554"},
+        {LAN_PORT_VNC, "5900"}, {LAN_PORT_MDNS, "mDNS"},
+        {LAN_PORT_SSDP, "SSDP"},
+    };
+    size_t written = 0;
+    out[0] = '\0';
+    for (const auto& e : kNames) {
+        if (!(host.ports_mask & (1u << e.tag))) continue;
+        int n = snprintf(out + written, out_len - written, "%s%s",
+                         written ? "," : "", e.name);
+        if (n <= 0 || static_cast<size_t>(n) >= out_len - written) break;
+        written += static_cast<size_t>(n);
+    }
+    return written;
+}
+
+} // namespace adversary

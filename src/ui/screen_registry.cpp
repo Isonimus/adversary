@@ -47,6 +47,8 @@
 #include "ui/screens/modules_screen.h"
 #include "ui/screens/storage_screen.h"
 #include "ui/screens/wifi_ap_tracker_screen.h"
+#include "ui/screens/lan_recon_screen.h"
+#include "ui/screens/lan_host_details_screen.h"
 
 namespace adversary {
 
@@ -109,6 +111,10 @@ void registerAllScreens(ScreenManager& manager) {
         []() -> IScreen* { return new BleSpoofScreen(); });
     manager.registerFactory(ScreenId::BLE_APPLE_ATTACK,
         []() -> IScreen* { return new BleAppleAttackScreen(); });
+    manager.registerFactory(ScreenId::LAN_RECON,
+        []() -> IScreen* { return new LanReconScreen(); });
+    manager.registerFactory(ScreenId::LAN_HOST_DETAILS,
+        []() -> IScreen* { return new LanHostDetailsScreen(); });
 
     // Settings owns a cross-screen jump to Saved Networks. The active screen is
     // re-synced from the manager at the top of loop(), so setActiveScreen() here

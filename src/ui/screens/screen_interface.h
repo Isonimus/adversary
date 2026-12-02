@@ -53,7 +53,9 @@ enum class ScreenId : uint8_t {
     RADIO,
     MODULES,
     STORAGE,
-    WHATS_NEW
+    WHATS_NEW,
+    LAN_RECON,
+    LAN_HOST_DETAILS
 };
 
 /**

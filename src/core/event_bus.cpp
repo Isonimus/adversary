@@ -45,6 +45,7 @@ const char* eventTypeToString(EventType type) {
         case EventType::BEACON_SPAM_TICK:      return "BEACON_SPAM_TICK";
         case EventType::PROBE_FLOOD_TICK:      return "PROBE_FLOOD_TICK";
         case EventType::ATTACK_TARGET_SELECTED: return "ATTACK_TARGET_SELECTED";
+        case EventType::LAN_RECON_TARGET_SELECTED: return "LAN_RECON_TARGET_SELECTED";
         
         // Handshake
         case EventType::HANDSHAKE_CAPTURED:    return "HANDSHAKE_CAPTURED";
@@ -106,7 +107,11 @@ const char* eventTypeToString(EventType type) {
         // IR
         case EventType::IR_TRANSMISSION_STARTED:   return "IR_TRANSMISSION_STARTED";
         case EventType::IR_TRANSMISSION_COMPLETED: return "IR_TRANSMISSION_COMPLETED";
-        
+
+        // LAN Recon
+        case EventType::LAN_HOST_DISCOVERED:   return "LAN_HOST_DISCOVERED";
+        case EventType::LAN_HOST_UPDATED:      return "LAN_HOST_UPDATED";
+
         default:                               return "UNKNOWN_EVENT";
     }
 }

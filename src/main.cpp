@@ -224,6 +224,33 @@ static void launchWifiApTracker(const adversary::EventData& evt) {
 }
 
 /**
+ * @brief Navigate to the LAN recon screen for the AP chosen in the WiFi scanner (slice-0178).
+ *
+ * The scanner has already resolved the PSK, kicked off WiFiConnection::connect, and set the
+ * LanReconScreen's pending target. Routing through a queued event avoids the use-after-free
+ * where the popup's onSubmit callback would otherwise call setActiveScreen while the scanner
+ * screen's call stack still held it alive.
+ */
+static void launchLanRecon(const adversary::EventData& evt) {
+    // Dispatches both the initial Scanner → LAN_RECON entry and the LAN_RECON → LAN_HOST_DETAILS
+    // drill-down (same event type with targetScreen set per intent). Routing through the
+    // main-loop event drain avoids the use-after-free where a setActiveScreen call inside
+    // a screen's own input/update stack would delete the screen out from under us.
+    screenMgr.setReturnTarget(screenMgr.getActiveScreenId(), stateMachine.getState());
+    adversary::IScreen::ScreenParams p;
+    memcpy(p.bssid, evt.payload.attackTarget.bssid, 6);
+    strncpy(p.ssid, evt.payload.attackTarget.ssid, 32);
+    p.ssid[32] = '\0';
+    p.channel = evt.payload.attackTarget.channel;
+    auto target = static_cast<adversary::ScreenId>(evt.payload.attackTarget.targetScreen);
+    if (target != adversary::ScreenId::LAN_RECON &&
+        target != adversary::ScreenId::LAN_HOST_DETAILS) {
+        target = adversary::ScreenId::LAN_RECON;  // defensive default
+    }
+    screenMgr.navigateWithParams(target, p);
+}
+
+/**
  * @brief Navigate to the BLE identity spoofer for the device chosen in the BLE scanner.
  *
  * Handles BLE_SPOOF_TARGET_SELECTED. The old scanner path reached into the spoof screen with
@@ -512,6 +539,11 @@ void setup() {
         adversary::EventType::WIFI_TRACK_TARGET_SELECTED,
         [](const adversary::EventData& evt) { launchWifiApTracker(evt); });
 
+    // Route a WiFi scanner "LAN recon" selection to the LAN recon screen (slice-0178).
+    adversary::EventBus::getInstance().subscribe(
+        adversary::EventType::LAN_RECON_TARGET_SELECTED,
+        [](const adversary::EventData& evt) { launchLanRecon(evt); });
+
     // Route a BLE scanner "Spoof Identity" selection to the identity spoofer. Previously a
     // dead no-op (factory screen unreachable via getScreen); now a queued target event.
     adversary::EventBus::getInstance().subscribe(
@@ -531,6 +563,16 @@ void setup() {
     }
 
     LOG_I("INIT", "Initialization complete. Entering main loop.");
+
+    // One-shot heap probe for slice-0181 BSS-reclaim verification. CSV so the operator
+    // can diff the delta across firmware builds without parsing prose. Also logged on
+    // the first main-loop tick (see g_heapProbeFirstTick below) so the full setup-time
+    // waste (BSS + static ctors + any one-shot allocations during init) is captured.
+#ifdef ESP32
+    LOG_I("HEAP", "HEAP,post_setup,%u,%u",
+          static_cast<unsigned>(ESP.getFreeHeap()),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+#endif
 }
 
 /**
@@ -548,6 +590,17 @@ void navigateToScreen(adversary::ScreenId screen) {
  * @brief Arduino main loop
  */
 void loop() {
+#ifdef ESP32
+    // Match for the post_setup HEAP probe above: first main-loop tick captures the
+    // after-ctors / after-init-events baseline (slice-0181 verification).
+    static bool g_heapProbeFirstTick = true;
+    if (g_heapProbeFirstTick) {
+        g_heapProbeFirstTick = false;
+        LOG_I("HEAP", "HEAP,first_tick,%u,%u",
+              static_cast<unsigned>(ESP.getFreeHeap()),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    }
+#endif
     // Handle input based on current screen
     // Note: M5Cardputer.update() is called inside handleInput for Cardputer
     // M5.update() is only needed for M5StickC
@@ -886,6 +939,14 @@ void handleMenuAction(int actionId) {
     // straight into the write-restore flow instead of the read dashboard (slice-0043).
     if (actionId == ACTION_RFID_WRITE) {
         adversary::RfidScreen::requestWriteMode();
+    }
+    if (actionId == ACTION_LAN_RECON) {
+        // The top-level "LAN Recon" entry is a discoverability shortcut: it routes to the
+        // scanner with an INFO toast reminding the operator that LAN recon is a per-AP
+        // action behind the scanner row's ENTER menu (slice-0178, option B).
+        adversary::ToastManager::getInstance().show(
+            "select AP → LAN recon",
+            adversary::ToastType::INFO);
     }
     navigateToScreen(route->screen);
     if (route->transitions) {

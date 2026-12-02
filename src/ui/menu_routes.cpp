@@ -28,6 +28,9 @@ constexpr MenuRoute MENU_ROUTES[] = {
     {ACTION_KARMA_AP,          ScreenId::KARMA,            true,  AppState::ATTACKING},
     {ACTION_CAPTURES,          ScreenId::CAPTURES,         false, AppState::IDLE},
     {ACTION_WARDRIVING,        ScreenId::WARDRIVING,       true,  AppState::SCANNING},
+    // LAN recon routes through the scanner so the operator picks the target AP; main.cpp
+    // shows an INFO toast on the way in to make the two-step flow obvious (slice-0178).
+    {ACTION_LAN_RECON,         ScreenId::SCANNER,          true,  AppState::SCANNING},
     // BLE
     {ACTION_BLE_SCAN,          ScreenId::BLE_SCANNER,      true,  AppState::SCANNING},
     {ACTION_BLE_APPLE_ATTACK,  ScreenId::BLE_APPLE_ATTACK, false, AppState::IDLE},

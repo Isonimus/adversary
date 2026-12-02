@@ -308,12 +308,6 @@ public:
     const HandshakeMetadata* getMetadata(const char* filename);
     
     /**
-     * @brief Find filename by SSID (for wpasec password matching)
-     * @return Filename if found, empty string if not
-     */
-    const char* findFilenameBySSID(const char* ssid) const;
-    
-    /**
      * @brief Clear the on-demand metadata read slot (call before SSL/BLE tasks)
      * @note Manifest reads are fresh, so this is just freeing the small buffer.
      */
@@ -543,13 +537,6 @@ inline const HandshakeMetadata* CaptureRegistry::getMetadata(const char* filenam
  * @brief Get filename for SSID (derived, not stored)
  * @note Since HandshakeSummary no longer stores filename, use getHandshakeFilename() directly
  */
-inline const char* CaptureRegistry::findFilenameBySSID(const char* ssid) const {
-    (void)ssid;
-    // DEPRECATED: Filename is now derived from SSID via filename_utils::getHandshakeFilename()
-    // Callers should use the getFilename() method on HandshakeSummary instead
-    return nullptr;
-}
-
 inline void CaptureRegistry::scanCredentialsDirectory() {
 #ifdef ESP32
     File dir = SD.open(config::SD_CREDENTIALS_PATH);

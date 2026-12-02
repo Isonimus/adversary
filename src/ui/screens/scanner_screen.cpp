@@ -9,6 +9,11 @@
 #include "core/event_bus.h"
 #include "core/event_data.h"
 #include "utils/log.h"
+#include "ui/screen_manager.h"
+#include "ui/components/toast_manager.h"
+#include "ui/screens/lan_recon_screen.h"
+#include "modules/storage/capture_registry.h"
+#include "modules/storage/handshake_metadata.h"
 
 namespace adversary {
 
@@ -274,6 +279,7 @@ void ScannerScreen::setupActionMenu() {
     m_actionMenu.addItem('T', "Evil Twin AP", true);
     m_actionMenu.addItem('P', "Probe Flood", true);
     m_actionMenu.addItem('L', "Locate AP", true);
+    m_actionMenu.addItem('N', "LAN recon", true);
 
     // Connect/Disconnect option
     bool isConnected = WiFiConnection::getInstance().isConnectedTo(m_selectedNetwork.ssid.c_str());
@@ -333,6 +339,17 @@ void ScannerScreen::handleAction(char action) {
             LOG_I("SCANNER", "Locate selected for %s", m_selectedNetwork.ssid.c_str());
             queueTrackTarget(m_selectedNetwork);
             break;
+
+        case 'N':  // LAN recon (slice-0178): resolve PSK, kick STA join, queue navigation
+        case 'n': {
+            LOG_I("SCANNER", "LAN recon selected for %s", m_selectedNetwork.ssid.c_str());
+            if (m_selectedNetwork.security == WiFiSecurity::WPA2_ENTERPRISE) {
+                ToastManager::getInstance().show("LAN recon: enterprise AP not supported");
+                break;
+            }
+            launchLanReconForSelectedNetwork();
+            break;
+        }
 
         case 'C':  // Connect/Disconnect
         case 'c': {
@@ -400,6 +417,95 @@ void ScannerScreen::handleAction(char action) {
             // INFO is not an attack: the line above is the whole behaviour. No event.
             break;
     }
+}
+
+void ScannerScreen::queueLanReconTarget(const char* password) {
+    // Stash the resolved PSK + channel into the pending target and queue the navigation
+    // event. The LAN screen's show() calls WiFiConnection::connect AFTER this screen's
+    // hide() has fully torn down: calling connect here instead races with WiFiScanner's
+    // deinit (which calls WiFi.disconnect mid-association), leaving dangling task_wdt
+    // entries that crash IDLE0 when the AP is out of range. Using queue() (not publish())
+    // also ensures the main loop drains the event after this input stack unwinds — so
+    // navigateWithParams does not delete the scanner screen out from under us.
+    const char* ssid = m_selectedNetwork.ssid.c_str();
+
+    LanReconTarget t{};
+    strncpy(t.ssid, ssid, sizeof(t.ssid) - 1);
+    if (password) {
+        strncpy(t.password, password, sizeof(t.password) - 1);
+    }
+    t.channel = m_selectedNetwork.channel;
+    t.valid = true;
+    LanReconScreen::setPendingTarget(t);
+
+    EventData evt(EventType::LAN_RECON_TARGET_SELECTED);
+    evt.payload.attackTarget.targetScreen = static_cast<int16_t>(ScreenId::LAN_RECON);
+    memcpy(evt.payload.attackTarget.bssid, m_selectedNetwork.bssid, 6);
+    strncpy(evt.payload.attackTarget.ssid, ssid, 32);
+    evt.payload.attackTarget.ssid[32] = '\0';
+    evt.payload.attackTarget.channel = m_selectedNetwork.channel;
+    EventBus::getInstance().queue(evt);
+}
+
+void ScannerScreen::launchLanReconForSelectedNetwork() {
+    // Resolve the PSK from, in order:
+    //   1. SettingsManager (manually-saved credentials),
+    //   2. CaptureRegistry: the WPA-SEC-cracked password stored on the capture's metadata,
+    //   3. CaptureRegistry: the pwncrack-cracked password on the same record.
+    // Only if none of those are present do we fall back to the manual password popup.
+    const char* ssid = m_selectedNetwork.ssid.c_str();
+
+    if (m_selectedNetwork.security == WiFiSecurity::OPEN) {
+        queueLanReconTarget("");
+        return;
+    }
+
+    if (SettingsManager::getInstance().hasCredentialForSSID(ssid)) {
+        const char* saved = SettingsManager::getInstance().getPasswordForSSID(ssid);
+        if (saved && saved[0] != '\0') {
+            LOG_I("SCANNER", "LAN recon using saved PSK for %s", ssid);
+            queueLanReconTarget(saved);
+            return;
+        }
+    }
+
+    // Filenames are derived per-summary: walk the handshake summaries for this SSID and
+    // read the matching record's metadata once we have the filename.
+    auto& reg = CaptureRegistry::getInstance();
+    const auto& summaries = reg.getHandshakeSummaries();
+    for (const auto& s : summaries) {
+        if (strncmp(s.ssid, ssid, sizeof(s.ssid)) != 0) continue;
+        char filename[64];
+        s.getFilename(filename, sizeof(filename));
+        const auto* meta = reg.getMetadata(filename);
+        if (!meta) continue;
+        if (meta->wpaSecPassword[0] != '\0') {
+            LOG_I("SCANNER", "LAN recon using WPA-SEC PSK for %s", ssid);
+            queueLanReconTarget(meta->wpaSecPassword);
+            return;
+        }
+        if (meta->pwncrackPassword[0] != '\0') {
+            LOG_I("SCANNER", "LAN recon using pwncrack PSK for %s", ssid);
+            queueLanReconTarget(meta->pwncrackPassword);
+            return;
+        }
+    }
+
+    // No stored PSK anywhere — ask the operator. The popup's onSubmit never calls
+    // setActiveScreen directly: it queues the navigation event so the scanner survives
+    // the callback (slice-0178).
+    static char popupTitle[48];
+    snprintf(popupTitle, sizeof(popupTitle), "Connect to %s", ssid);
+    m_passwordPopup.setOnSubmit([this](const char* password) {
+        if (!password || password[0] == '\0') {
+            ToastManager::getInstance().show("LAN recon: password required");
+            m_needsRedraw = true;
+            return;
+        }
+        queueLanReconTarget(password);
+    });
+    m_passwordPopup.setOnCancel([this]() { m_needsRedraw = true; });
+    m_passwordPopup.show(popupTitle, "", true);
 }
 
 void ScannerScreen::toggleScan() {

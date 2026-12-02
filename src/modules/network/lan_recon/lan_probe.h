@@ -1,0 +1,148 @@
+/**
+ * @file lan_probe.h
+ * @brief TCP connect and HTTP banner probes for LAN recon Phase 1b (slice-0178).
+ *
+ * The orchestrator calls these over an already-joined STA. The banner parser is split out
+ * as a pure helper so it is unit-testable on native; the sockets layer lives behind
+ * #ifdef ESP32 and is a no-op on native so nothing drags lwIP into the host build.
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace adversary {
+
+/// Timeout for a single probe. Short because we may probe 9 ports per host across /24.
+constexpr uint32_t LAN_PROBE_TCP_TIMEOUT_MS = 300;
+constexpr uint32_t LAN_PROBE_HTTP_TIMEOUT_MS = 600;
+/// UDP probe recv window. Service-shaped request goes out, bounded wait for a real reply.
+/// Longer than TCP because mDNS/SSDP responders may rate-limit to ~200 ms.
+constexpr uint32_t LAN_PROBE_UDP_TIMEOUT_MS = 500;
+
+/**
+ * Build a unicast mDNS PTR query for `_services._dns-sd._udp.local` into `out`.
+ * Returns the number of bytes written (always 46), or 0 if `out_len` < 46.
+ * `txn_id` is placed in the DNS header transaction id; caller supplies entropy
+ * so a captured reply can be matched to the request.
+ */
+size_t buildMdnsServicesQuery(uint8_t* out, size_t out_len, uint16_t txn_id);
+
+/**
+ * Build a unicast SSDP M-SEARCH request into `out` as nul-terminated ASCII.
+ * `ip_be` is the target in network order; its dotted form goes into the HOST
+ * header. Returns the number of bytes written (not counting the trailing nul),
+ * or 0 if `out_len` is too small.
+ */
+size_t buildSsdpMsearch(char* out, size_t out_len, uint32_t ip_be);
+
+/**
+ * Walk SSDP M-SEARCH response headers and copy the `LOCATION:` value into
+ * `out_url` (nul-terminated, trimmed of surrounding whitespace and the
+ * trailing CRLF). Case-insensitive header match. Returns true when a
+ * LOCATION was found and written; false when it was absent or the buffer
+ * was too small. `out_url` is always nul-terminated on return.
+ */
+bool parseSsdpLocation(const char* resp, size_t resp_len,
+                       char* out_url, size_t out_url_len);
+
+/**
+ * Extract the inner text of the first `<friendlyName>...</friendlyName>`
+ * element from a UPnP device-description XML document into `out_name`,
+ * trimmed of leading/trailing whitespace. Case-insensitive match on the
+ * element name. Returns true when the element was found and copied; false
+ * when it was absent or the document was malformed. `out_name` is always
+ * nul-terminated on return.
+ */
+bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
+                           char* out_name, size_t out_name_len);
+
+/**
+ * Decode an mDNS response datagram and copy the first service-instance label
+ * found into `out`. Scans the Answer, Authority, and Additional sections for
+ * PTR records (TYPE 12); for each PTR, parses the RDATA as a DNS name and
+ * takes the first label that does NOT start with '_' (underscore-prefixed
+ * labels are service-type names like `_airplay._tcp.local`, not instance
+ * names). Handles RFC 1035 label compression (pointer following, with a
+ * cap of 8 hops) and rejects pointer loops, out-of-range offsets, and
+ * length bytes > 63 that are not compression pointers. Non-printable 7-bit
+ * ASCII bytes are dropped from the output. Returns true on success; false
+ * when no suitable instance label was present or the datagram was
+ * malformed. `out` is always nul-terminated on return.
+ */
+bool parseMdnsInstanceName(const uint8_t* dgram, size_t n,
+                           char* out, size_t out_len);
+
+/**
+ * Parse a bare `http://A.B.C.D[:port]/path` URL into its IPv4 (network
+ * order), port (default 80 when absent), and path components. Non-dotted
+ * hosts (DNS names) are rejected since the caller does not have a DNS
+ * resolver at this layer. Returns true on success; `out_path` is at least
+ * "/" when no path was given. `out_path` is always nul-terminated.
+ */
+bool parseHttpUrl(const char* url, uint32_t* out_ip_be, uint16_t* out_port,
+                  char* out_path, size_t out_path_len);
+
+/**
+ * Extract a short, human-readable banner from an HTTP response buffer. Preference order:
+ *   1. the `Server:` response header value (trimmed, trailing CR/LF stripped),
+ *   2. the HTML `<title>` element inner text,
+ *   3. none (leave banner empty).
+ *
+ * @param resp       response bytes as read from the socket (not nul-terminated)
+ * @param resp_len   how many bytes are valid in `resp`
+ * @param out        destination buffer; will always be nul-terminated on return
+ * @param out_len    size of `out` (must be > 0)
+ * @return true when a banner was found and written; false when `out` was left empty
+ */
+bool parseHttpBanner(const char* resp, size_t resp_len, char* out, size_t out_len);
+
+#ifdef ESP32
+/**
+ * Non-blocking TCP connect to (ip_be, port) with a bounded select() timeout. Closes the
+ * socket before returning. ip_be is network-order.
+ */
+bool netTcpOpen(uint32_t ip_be, uint16_t port, uint32_t timeout_ms);
+
+/**
+ * UDP probe: send `payload` to (ip_be, port), wait up to `timeout_ms` for a reply.
+ * Returns true only on a recv of >= 1 byte that is not an ICMP unreachable
+ * (lwIP surfaces ICMP unreachable as a `recv()` error on the connected socket).
+ * Returns false on timeout, ICMP unreachable, or send failure.
+ */
+bool netUdpProbe(uint32_t ip_be, uint16_t port,
+                 const uint8_t* payload, size_t payload_len,
+                 uint32_t timeout_ms);
+
+/**
+ * Like @ref netUdpProbe but copies the first received datagram into
+ * `reply_buf`. Returns the number of reply bytes captured (0..reply_len)
+ * on a real reply, or 0 on timeout / ICMP unreachable / send failure.
+ * `reply_buf` is NOT nul-terminated: the caller does it when needed.
+ */
+size_t netUdpProbeCapture(uint32_t ip_be, uint16_t port,
+                          const uint8_t* payload, size_t payload_len,
+                          uint8_t* reply_buf, size_t reply_len,
+                          uint32_t timeout_ms);
+
+/**
+ * Issue `GET <path> HTTP/1.0` to (ip_be, port), read up to ~256 bytes of response, and
+ * fill `banner` via `parseHttpBanner`. Returns true when the request completed and a
+ * banner was extracted; false otherwise. `banner` is always nul-terminated.
+ */
+bool netHttpGet(uint32_t ip_be, uint16_t port, const char* path,
+                char* banner, size_t banner_len, uint32_t timeout_ms);
+
+/**
+ * Like @ref netHttpGet but returns the raw response body bytes (skipping
+ * the status and header block) into `out`. Used for the SSDP friendly-name
+ * follow-up, where the caller needs the UPnP XML, not a parsed banner.
+ * Returns the number of bytes written (0..out_len), or 0 on connect
+ * failure / timeout / malformed response.
+ */
+size_t netHttpGetBody(uint32_t ip_be, uint16_t port, const char* path,
+                      char* out, size_t out_len, uint32_t timeout_ms);
+#endif
+
+} // namespace adversary

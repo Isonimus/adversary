@@ -1,0 +1,120 @@
+/**
+ * @file lan_recon_screen.h
+ * @brief LAN recon Phase 1b scanner screen (slice-0178, ADR-0176).
+ *
+ * Composes the shared list / action-menu / footer-hints primitives directly, the same way
+ * scanner_screen and ble_scanner_screen do. Owns one LanReconEngine and subscribes to the
+ * two LAN_HOST_* events to keep its row list in sync with the worker.
+ */
+
+#pragma once
+
+#include "ui/screens/screen_interface.h"
+#include "ui/components/footer_hints.h"
+#include "ui/components/action_menu.h"
+#include "ui/components/list_scroll_model.h"
+#include "ui/components/scrollable_list.h"
+#include "modules/network/lan_recon/lan_recon_engine.h"
+#include "modules/network/lan_recon/lan_whitelist.h"
+
+#include <cstdint>
+
+namespace adversary {
+
+/**
+ * Parameters the WiFi scanner hands to the screen just before it is shown. The screen
+ * reads them in show() and then clears them. Set via setPendingTarget() from
+ * scanner_screen.cpp (slice-0178 entry point).
+ */
+struct LanReconTarget {
+    char     ssid[33];
+    char     password[65];    // PSK for WPA2 join; empty for open APs
+    uint8_t  channel;         // AP channel, 0 to let the stack pick
+    uint32_t self_ip_be;      // our station IP in network order (populated post-assoc)
+    uint32_t gateway_ip_be;   // gateway IP in network order (populated post-assoc)
+    uint32_t netmask_be;      // subnet mask in network order (populated post-assoc)
+    bool     valid;
+};
+
+class LanReconScreen : public IScreen {
+public:
+    LanReconScreen();
+    ~LanReconScreen() override;
+
+    void show() override;
+    void hide() override;
+    bool isVisible() const override { return active_; }
+    void update() override;
+    void render(Canvas& canvas) override;
+    void requestRedraw() override { needsRedraw_ = true; }
+    bool handleInput(char key) override;
+    bool shouldExitToMenu() const override { return shouldExit_; }
+    void resetExitFlag() override { shouldExit_ = false; }
+    const char* getName() const override { return "LAN Recon"; }
+    ScreenId getId() const override { return ScreenId::LAN_RECON; }
+
+    /**
+     * Set the target context the next LAN recon run uses. Called by scanner_screen just
+     * before setActiveScreen(ScreenId::LAN_RECON). Lives in a static so the factory-created
+     * screen can read it in its show() without a mutable constructor.
+     */
+    static void setPendingTarget(const LanReconTarget& t);
+
+    /**
+     * Enqueue a TCP or UDP port-probe against the host with this MAC, if the current
+     * LAN recon session still owns it. Called from the host-details screen's
+     * `T: Scan TCP` / `U: Scan UDP` footer bindings so it does not need direct access
+     * to the engine. Silent no-op if the session is gone or the MAC is unknown.
+     */
+    static void requestTcpProbeByMac(const uint8_t mac[6]);
+    static void requestUdpProbeByMac(const uint8_t mac[6]);
+
+    /**
+     * Copy the current record for the host with this MAC into `out`. Returns
+     * true on success, false if the session is gone or the MAC is not in the
+     * host table. Takes the hosts lock internally so the read is coherent.
+     * Used by the host-details screen's LAN_HOST_UPDATED subscription to
+     * refresh its snapshot without touching the engine pointer.
+     */
+    static bool readHostByMac(const uint8_t mac[6], LanHost& out);
+
+private:
+    void drawList(Canvas& canvas);
+    void setupActionMenu(const LanHost& host);
+    void handleAction(char action);
+    void refreshFooter();
+    void rebuildVisible();
+    int  selectedHostIndex(int displayRow);
+
+    // The engine, target, and sweep-flight flags live in file-scope session
+    // statics (see lan_recon_screen.cpp) so a factory-rebuild of this screen
+    // after a drill-down into the details view comes back to the same running
+    // sweep. The whitelist cache and the visible-row mapping used to be
+    // file-scope too (slice-0177 scaffold); slice-0181 moved them to instance
+    // members so their BSS cost is paid only while the screen is on screen.
+    // `whitelist_` is rehydrated from SD at every show() so a drill-down
+    // round-trip comes back to a correctly-marked list without extra state.
+    ui::FooterHints        footerHints_;
+    ui::ActionMenu         actionMenu_;
+    ListScrollModel        list_;
+    LanHost                contextHost_;
+    LanWhitelist           whitelist_;
+    int                    visibleIndex_[LAN_HOST_TABLE_CAPACITY];
+    int                    visibleCount_;
+    uint32_t               discoveredSub_;
+    uint32_t               updatedSub_;
+    uint32_t               lastRedraw_;
+    bool                   active_;
+    bool                   shouldExit_;
+    bool                   needsRedraw_;
+
+    // Four rows fit between STATUS_BAR_HEIGHT (20) + top-padding (5) and the
+    // FOOTER_HEIGHT (16) band on the 135 px display: 135 - 25 - 16 = 94 px / 22 px =
+    // 4.27 rows. Five rows (the former value) partially rendered the last row under the
+    // footer; see slice-0179 cleanup. Other scanner lists (wifi/ble) inherit the same
+    // 5-row size and the same hidden-row glitch; they are tracked as a follow-up rather
+    // than silently retuned here.
+    static constexpr int ITEMS_PER_PAGE = 4;
+};
+
+} // namespace adversary

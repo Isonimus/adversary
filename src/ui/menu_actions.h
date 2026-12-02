@@ -20,6 +20,7 @@ enum MenuActionId {
     ACTION_PROBE_FLOOD = 107,
     ACTION_CAPTURES = 108,
     ACTION_WARDRIVING = 111,
+    ACTION_LAN_RECON  = 112,
 
     // BLE submenu
     ACTION_BLE_SCAN = 200,

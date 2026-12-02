@@ -36,6 +36,7 @@ enum class EventType : uint16_t {
     PROBE_FLOOD_TICK = 205,
     ATTACK_TARGET_SELECTED = 206,  // Scanner/Sniffer: operator chose an attack + its target
     WIFI_TRACK_TARGET_SELECTED = 207,  // Scanner: operator chose an AP to proximity-track
+    LAN_RECON_TARGET_SELECTED  = 208,  // Scanner: operator chose "LAN recon" on an AP (slice-0178)
 
     // =========================================================================
     // Handshake Capture (220-229)
@@ -116,7 +117,13 @@ enum class EventType : uint16_t {
     // =========================================================================
     IR_TRANSMISSION_STARTED = 430,
     IR_TRANSMISSION_COMPLETED = 431,
-    
+
+    // =========================================================================
+    // LAN Recon (440-449)
+    // =========================================================================
+    LAN_HOST_DISCOVERED = 440,  // First time a MAC appears on the current SSID
+    LAN_HOST_UPDATED    = 441,  // Subsequent probe added a port or banner
+
     // Sentinel for array sizing
     _EVENT_COUNT = 500
 };

@@ -552,6 +552,22 @@ instant. Rules for any code touching an expansion-header peripheral:
 1. **String Fragmentation**: Prefer `char[]` over `String` for frequent operations
 2. **Buffer Sizes**: Pre-allocate packet buffers, don't create in callbacks
 3. **Global State**: Minimize, use dependency injection instead
+4. **WiFi stack init floor (measured 2026-12-01).** Clean boot has largest free
+   contiguous block ≈ **102 KB**; the first `esp_wifi_init()` (any WiFi screen:
+   scanner, LAN recon, AP, handshake, karma, evil twin) permanently drops that
+   floor to ≈ **43 KB** and it does not climb back on screen-exit teardown. The
+   ~60 KB delta is beacon/rx/pool allocations ESP-IDF holds for the stack's
+   lifetime and only `esp_wifi_deinit()` releases them, which is wrong here
+   because the carousel re-enters WiFi work (idle scan, Evil Twin, etc.) within
+   seconds. Free heap recovers to ~127 KB after `WiFi.disconnect(true)`; it's
+   the contiguous slab that stays pinned. **Operational consequence**: anything
+   that needs a > 40 KB contiguous allocation (canvas purge/restore, TLS
+   session, big packet buffer) must plan either (a) to run before any WiFi
+   screen has been entered this boot, or (b) to live under the post-init
+   ceiling. LAN recon's own additional footprint is small (~3 KB retained,
+   ~11 KB extra fragmentation vs. scanner-only); it is NOT the source of the
+   pressure. Confirmed via `HEAP,post_setup` / `HEAP,scanner_exit` /
+   `HEAP,lan_recon_exit_*` probes; probes removed after the finding.
 
 ### Concurrency
 1. **ISR Safety**: Callbacks from WiFi are in ISR context - defer work to task
