@@ -44,7 +44,10 @@ bool macFromString(const char* s, uint8_t out[6]) {
 
 void ipToString(uint32_t ip, char out[16]) {
     snprintf(out, 16, "%u.%u.%u.%u",
-             (ip >> 24) & 0xFF, (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+             static_cast<unsigned>((ip >> 24) & 0xFF),
+             static_cast<unsigned>((ip >> 16) & 0xFF),
+             static_cast<unsigned>((ip >> 8) & 0xFF),
+             static_cast<unsigned>(ip & 0xFF));
 }
 
 uint32_t ipFromString(const char* s) {
