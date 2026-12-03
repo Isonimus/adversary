@@ -114,7 +114,8 @@ void test_tcp_mask_covers_all_tcp_bits() {
 }
 
 void test_udp_mask_covers_mdns_and_ssdp() {
-    uint32_t expected = (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP);
+    uint32_t expected = (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP) |
+                        (1u << LAN_PORT_NBNS);
     TEST_ASSERT_EQUAL_UINT32(expected, LAN_PORT_UDP_MASK);
 }
 

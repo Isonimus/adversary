@@ -38,6 +38,29 @@ size_t buildMdnsServicesQuery(uint8_t* out, size_t out_len, uint16_t txn_id);
 size_t buildSsdpMsearch(char* out, size_t out_len, uint32_t ip_be);
 
 /**
+ * Build an NBNS NBSTAT node-status query (RFC 1001/1002) for the wildcard name "*"
+ * into `out`. Exactly 50 bytes: 12-byte DNS-shaped header + 34-byte first-level
+ * encoded name ("CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + 0x20 length prefix + 0x00
+ * terminator) + 4-byte QTYPE/QCLASS (0x0021 NBSTAT / 0x0001 IN). `txn_id`
+ * occupies bytes 0..1 so the caller can match a reply back. Returns 50 on
+ * success, 0 if `out_len` < 50. (slice-0187)
+ */
+size_t buildNbnsNodeStatusQuery(uint8_t* out, size_t out_len, uint16_t txn_id);
+
+/**
+ * Parse an NBSTAT node-status response and copy the host's NetBIOS computer
+ * name into `out`. The computer name is the first name record in RDATA whose
+ * suffix (1-byte TYPE field inside the NAME+TYPE+FLAGS triple) is 0x00 AND
+ * whose group bit (FLAGS bit 15 on the wire, i.e. the top bit of the first
+ * FLAGS byte) is clear. Trailing spaces are trimmed; control bytes are
+ * rejected. Returns true when such a name was found and copied; false on
+ * truncation, a non-NBSTAT answer RR, or no qualifying entry. `out` is
+ * always nul-terminated on return. (slice-0187)
+ */
+bool parseNbnsComputerName(const uint8_t* dgram, size_t n,
+                           char* out, size_t out_len);
+
+/**
  * Walk SSDP M-SEARCH response headers and copy the `LOCATION:` value into
  * `out_url` (nul-terminated, trimmed of surrounding whitespace and the
  * trailing CRLF). Case-insensitive header match. Returns true when a

@@ -527,6 +527,34 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
                 }
             }
         }
+        if (!cancel_.load() && !cancel_probe_.load()) {
+            // slice-0187: NBNS NBSTAT on 137/udp. Windows hosts typically do not
+            // speak mDNS or SSDP, so this is the name source for them. Precedence:
+            // SSDP > mDNS > NBNS; NBNS writes local_name only when still empty, so
+            // a rare host that answers both SSDP and NBNS keeps the UPnP name.
+            uint8_t nbns_payload[50];
+            size_t nbns_len = buildNbnsNodeStatusQuery(
+                nbns_payload, sizeof(nbns_payload),
+                static_cast<uint16_t>(millis() & 0xffff));
+            if (nbns_len > 0) {
+                uint8_t nbns_reply[512];
+                size_t n = netUdpProbeCapture(target_ip, 137,
+                    nbns_payload, nbns_len,
+                    nbns_reply, sizeof(nbns_reply),
+                    LAN_PROBE_UDP_TIMEOUT_MS);
+                if (n > 0) {
+                    local_mask |= (1u << LAN_PORT_NBNS);
+                    if (local_name[0] == '\0') {
+                        char nbns_name[sizeof(local_name)];
+                        if (parseNbnsComputerName(nbns_reply, n,
+                                                  nbns_name, sizeof(nbns_name))) {
+                            strncpy(local_name, nbns_name, sizeof(local_name) - 1);
+                            local_name[sizeof(local_name) - 1] = '\0';
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Commit (or revert on cancel) under the lock in one coherent write.
