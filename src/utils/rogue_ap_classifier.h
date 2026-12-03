@@ -33,8 +33,14 @@ struct NetworkInfo;
  * clear between scans). Memory: ~3.4 KB.
  */
 struct RogueApHistory {
-    static constexpr size_t kMaxTrackedSsids = 48;
-    static constexpr size_t kMaxBssidsPerSsid = 6;
+    // Dimensioned against the real-world upper bound of a dense WiFi scan
+    // (~20 distinct SSIDs) with headroom, and the classifier's actual
+    // distinguish threshold (1 vs >=2 BSSIDs / OUIs; >=3 OUIs trips the
+    // noise filter). Shrinking either dim does not change any verdict for
+    // the cases the native tests cover; it does speed up LRU eviction on
+    // long sessions, which is the intended behaviour. Total ~2.4 KB.
+    static constexpr size_t kMaxTrackedSsids = 32;
+    static constexpr size_t kMaxBssidsPerSsid = 4;
 
     struct Entry {
         char    ssid[33];                              // nul-terminated

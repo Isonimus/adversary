@@ -212,3 +212,21 @@ carrier/guest networks (noise filter effective in the field).
 ## As built
 
 (Filled in at merge.)
+
+## Amendment — 2026-12-03: RogueApHistory dim shrink
+
+Cardputer field testing (same day) showed free heap on boot drop by ~7 KB
+versus the pre-v0.13.0 image. Biggest static contributor was the slice's
+own `m_rogueHistory` at ~3.4 KB BSS (48 SSIDs × ~93 B/entry).
+
+Shrunk the dims to the real-world upper bound of a dense WiFi scan, with
+margin:
+
+- `kMaxTrackedSsids: 48 → 32` (dense scan surfaces ~20 SSIDs; 32 leaves
+  12 slots of headroom).
+- `kMaxBssidsPerSsid: 6 → 4` (the classifier distinguishes 1 vs ≥2
+  BSSIDs/OUIs and trips a noise filter at ≥3 OUIs; 4 covers both).
+
+New footprint ~2.4 KB. No verdict changes in the native suite. On a long
+session the LRU eviction fires sooner, which is the intended behaviour
+(old SSIDs recycle out of the compare window naturally).

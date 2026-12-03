@@ -52,7 +52,7 @@ The rule set is open-ears, open-eyes:
   (driving down a highway), an SSID observed 50 scans ago may fall out
   of history and re-badge on reappearance. Not a bug: that is exactly the
   "lost the comparison baseline" case.
-- `kMaxBssidsPerSsid = 6` BSSIDs per SSID. If a legit enterprise mesh
+- `kMaxBssidsPerSsid = 4` BSSIDs per SSID. If a legit enterprise mesh
   has seven+ APs, the seventh BSSID is dropped. Verdict sticks at
   `LIKELY` (the carrier-noise filter needs three+ distinct *OUIs*, so a
   single-vendor mesh never hits it regardless of BSSID count).
