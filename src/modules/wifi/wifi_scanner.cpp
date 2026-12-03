@@ -10,6 +10,7 @@
 #include "utils/wifi_utils.h"
 #include "utils/rsn_ie_parser.h"
 #include "utils/surveillance_classifier.h"
+#include "utils/rogue_ap_classifier.h"
 
 #ifndef UNIT_TEST
 #include <Arduino.h>
@@ -85,7 +86,9 @@ bool WiFiScanner::init() {
     if (m_initialized) {
         return true;
     }
-    
+
+    rogueApReset(m_rogueHistory);
+
     LOG_I("WIFISCAN", "Initializing...");
     
     // Preserve existing connection if present
@@ -289,12 +292,26 @@ void WiFiScanner::processResults() {
     // consumer sees the bits already on the record (ADR-0153, slice-0154).
     runPmfSniffPass();
 
-    // Passive-classifier pass (ADR-0189, slice-0190). Pure read over the
-    // just-assembled rows. Each non-NONE verdict is embedded on the row
-    // and publishes one BADGE_HIT so subscribers (details screen, future
-    // dashboard) do not have to re-scan the list themselves.
+    // ROGUE_AP session-history pre-pass (slice-0191). Every row is observed
+    // before classification so two clones in the same scan see each other
+    // in the distinct-OUI count.
+    m_rogueHistory.scan_seq++;
+    for (auto& net : m_networks) {
+        rogueApObserve(m_rogueHistory, net.ssid.c_str(), net.bssid);
+    }
+
+    // Passive-classifier pass (ADR-0189, slice-0190 + slice-0191). Pure
+    // reads over the just-assembled rows. Each non-NONE verdict is embedded
+    // on the row and publishes one BADGE_HIT so subscribers (details screen,
+    // future dashboard) do not have to re-scan the list themselves.
+    // Precedence: SURVEILLANCE (frozen-signature positive ID) wins over
+    // ROGUE_AP (behavioural); a third badge family lands with a proper
+    // precedence table.
     for (auto& net : m_networks) {
         BadgeVerdict v = classifyWifiRowForSurveillance(net);
+        if (v.kind == BadgeKind::NONE) {
+            v = classifyWifiRowForRogueAp(net, m_rogueHistory);
+        }
         if (v.kind == BadgeKind::NONE) continue;
         net.badges = v;
         adversary::EventData ev(adversary::EventType::BADGE_HIT);

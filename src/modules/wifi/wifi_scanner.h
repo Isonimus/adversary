@@ -15,6 +15,7 @@
 #include <functional>
 
 #include "utils/passive_classifier.h"
+#include "utils/rogue_ap_classifier.h"
 
 namespace adversary {
 
@@ -271,6 +272,10 @@ private:
     uint32_t m_continuousInterval;
     bool m_initialized;
     bool m_continuousMode;
+
+    // ROGUE_AP session history (slice-0191). Cleared on init(), updated
+    // once per row at scan-complete time, read by the rogue-ap classifier.
+    RogueApHistory m_rogueHistory;
 };
 
 } // namespace adversary
