@@ -350,13 +350,11 @@ void LanReconScreen::drawList(Canvas& canvas) {
                 c.print('*');
             }
 
-            // Primary line: IP + MAC.
+            // Primary line: IP + name when known (slice-0188), else IP + MAC. MAC
+            // stays visible on the host-details screen.
             c.setTextColor(whitelisted ? theme::TEXT_SECONDARY() : theme::TEXT_PRIMARY());
-            uint8_t* ip = reinterpret_cast<uint8_t*>(const_cast<uint32_t*>(&h.ip));
             char line[48];
-            snprintf(line, sizeof(line), "%u.%u.%u.%u  %02X:%02X:%02X:%02X:%02X:%02X",
-                     ip[0], ip[1], ip[2], ip[3],
-                     h.mac[0], h.mac[1], h.mac[2], h.mac[3], h.mac[4], h.mac[5]);
+            lanHostPrimaryLabel(h, line, sizeof(line));
             c.setCursor(20, y + 2);
             c.print(line);
 
@@ -369,24 +367,13 @@ void LanReconScreen::drawList(Canvas& canvas) {
             c.setCursor(20, y + 12);
             c.print(ports);
 
-            // Right-side identifier slot: SSDP friendly name (slice-0182) and/or
-            // HTTP banner. Name takes the left half, banner the right half when
-            // both are present; a single source gets the full 24-char slot.
-            // The name is the more identifying signal, so it wins visual weight
-            // when space is tight.
+            // Right-side identifier slot: HTTP banner only (slice-0188). The
+            // friendly name (SSDP/mDNS/NBNS) moved to the primary line since
+            // it is the more identifying signal; the banner stays here because
+            // it is a different axis of info (service type vs. hostname).
             char ident[32];
             ident[0] = '\0';
-            if (h.name[0] && h.banner[0]) {
-                char nm[13]; char bn[13];
-                strncpy(nm, h.name, sizeof(nm) - 1);
-                nm[sizeof(nm) - 1] = '\0';
-                strncpy(bn, h.banner, sizeof(bn) - 1);
-                bn[sizeof(bn) - 1] = '\0';
-                snprintf(ident, sizeof(ident), "%s|%s", nm, bn);
-            } else if (h.name[0]) {
-                strncpy(ident, h.name, sizeof(ident) - 1);
-                ident[sizeof(ident) - 1] = '\0';
-            } else if (h.banner[0]) {
+            if (h.banner[0]) {
                 strncpy(ident, h.banner, sizeof(ident) - 1);
                 ident[sizeof(ident) - 1] = '\0';
             }

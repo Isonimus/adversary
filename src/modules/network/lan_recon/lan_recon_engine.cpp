@@ -453,6 +453,37 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
             }
             vTaskDelay(pdMS_TO_TICKS(PROBE_INTER_PORT_DELAY_MS));
         }
+        // slice-0188: NBNS auto-probe on SMB detection. When 445/tcp just answered,
+        // the host is almost certainly a Windows box or a Samba server that will
+        // reply to NBSTAT on 137/udp with its computer name. Piggybacking the probe
+        // here (rather than a second full UDP leg) scopes the cost to exactly the
+        // hosts that need it: one LAN_PROBE_UDP_TIMEOUT_MS worst case per SMB host.
+        // The empty-name guard keeps the slice-0182 precedence rule intact so a
+        // prior SSDP/mDNS friendly name is not clobbered by a later TCP rescan.
+        if ((local_mask & (1u << LAN_PORT_SMB)) &&
+            local_name[0] == '\0' &&
+            !cancel_.load() && !cancel_probe_.load()) {
+            uint8_t nbns_payload[50];
+            size_t nbns_len = buildNbnsNodeStatusQuery(
+                nbns_payload, sizeof(nbns_payload),
+                static_cast<uint16_t>(millis() & 0xffff));
+            if (nbns_len > 0) {
+                uint8_t nbns_reply[512];
+                size_t n = netUdpProbeCapture(target_ip, 137,
+                    nbns_payload, nbns_len,
+                    nbns_reply, sizeof(nbns_reply),
+                    LAN_PROBE_UDP_TIMEOUT_MS);
+                if (n > 0) {
+                    local_mask |= (1u << LAN_PORT_NBNS);
+                    char nbns_name[sizeof(local_name)];
+                    if (parseNbnsComputerName(nbns_reply, n,
+                                              nbns_name, sizeof(nbns_name))) {
+                        strncpy(local_name, nbns_name, sizeof(local_name) - 1);
+                        local_name[sizeof(local_name) - 1] = '\0';
+                    }
+                }
+            }
+        }
     } else {
         // UDP leg: two service-shaped probes. mDNS/5353 (unicast PTR for
         // _services._dns-sd._udp.local) and SSDP/1900 (M-SEARCH ssdp:all).

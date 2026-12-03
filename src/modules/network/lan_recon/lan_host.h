@@ -256,4 +256,31 @@ inline size_t lanHostPortsLabel(const LanHost& host, char* out, size_t out_len) 
     return written;
 }
 
+/**
+ * Primary list-row text for a host. When `host.name` is non-empty the row reads
+ * "<IP>  <name>"; otherwise it falls back to "<IP>  <MAC>". MAC stays reachable
+ * on the host-details screen so swapping it out of the row is not a loss of
+ * information. Writes into `out` and returns the number of bytes written
+ * (excluding the nul). `out` is always nul-terminated when `out_len > 0`.
+ * Added in slice-0188 alongside the NBNS-on-SMB auto-probe so names populate
+ * for Windows hosts without a manual `Scan UDP`.
+ */
+inline size_t lanHostPrimaryLabel(const LanHost& host, char* out, size_t out_len) {
+    if (!out || out_len == 0) return 0;
+    const uint8_t* ip = reinterpret_cast<const uint8_t*>(&host.ip);
+    int n;
+    if (host.name[0] != '\0') {
+        n = snprintf(out, out_len, "%u.%u.%u.%u  %s",
+                     ip[0], ip[1], ip[2], ip[3], host.name);
+    } else {
+        n = snprintf(out, out_len, "%u.%u.%u.%u  %02X:%02X:%02X:%02X:%02X:%02X",
+                     ip[0], ip[1], ip[2], ip[3],
+                     host.mac[0], host.mac[1], host.mac[2],
+                     host.mac[3], host.mac[4], host.mac[5]);
+    }
+    if (n <= 0) { out[0] = '\0'; return 0; }
+    if (static_cast<size_t>(n) >= out_len) return out_len - 1;  // truncated, still nul-terminated by snprintf
+    return static_cast<size_t>(n);
+}
+
 } // namespace adversary
