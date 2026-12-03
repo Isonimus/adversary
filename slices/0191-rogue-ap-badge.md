@@ -213,6 +213,32 @@ carrier/guest networks (noise filter effective in the field).
 
 (Filled in at merge.)
 
+## Amendment — 2026-12-03: as-built freeze
+
+Shipped on `main` at `987a69a` (PR #73, merged 2026-12-03) as designed, with
+the same-day dim-shrink recorded in the amendment below folded into the merged
+commits. Classifier landed in `src/utils/rogue_ap_classifier.{h,cpp,md}` as a
+pure function over a plain-POD `RogueApHistory` table owned by `WiFiScanner`.
+Scanner wiring: pre-pass calls `rogueApObserve` on every row's (SSID, BSSID)
+before the classifier loop so two within-scan clones see each other in the
+distinct-OUI count; classifier runs only when SURVEILLANCE returned NONE
+(precedence rule inline in the hook, no formal table until a third badge
+family needs one); `scan_seq` increments once per scan so LRU eviction is
+cross-scan, not cross-observation. History cleared on `WiFiScanner::init()`,
+not between scans (cross-scan evidence is the whole point).
+
+Rules shipped as spec: 1 OUI → mesh POSSIBLE off-gutter, 2 OUIs → clone LIKELY,
+≥3 OUIs → noise-filter NONE. Labels shipped `rogue: clone` (12 chars) and
+`rogue: mesh?` (12 chars), both 15-char-safe. 11 native tests cover the rule
+table, within-scan ordering, cross-scan accumulation, idempotence on duplicate
+pairs, LRU eviction past the cap, reset, and label-drift. Native total moved
+1354 → 1365. ROGUE_AP does not apply to BLE (SSIDs are a WiFi concept); no BLE
+path added.
+
+**Field.** Flashed on Cardputer against a home network: no false ROGUE_AP
+badges, no regressions in the scanner / BLE / LAN recon flows. All DoD
+scenarios met.
+
 ## Amendment — 2026-12-03: RogueApHistory dim shrink
 
 Cardputer field testing (same day) showed free heap on boot drop by ~7 KB

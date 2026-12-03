@@ -168,3 +168,20 @@ _To be filled in at merge: the shipped NBNS probe path, the exact query bytes th
 went out on-device, the parser behaviour against the real NBSTAT reply from a Windows
 host, and any precedence surprise against SSDP or mDNS. Confirm each DoD scenario with
 observed output or record the deviation._
+
+## Amendment — 2026-12-03: as-built freeze
+
+Shipped on `main` at `d1b1d01` (PR #72, merged 2026-12-03) as designed. The NBSTAT
+query builder and node-status response parser landed in
+`src/modules/network/lan_recon/lan_probe.{h,cpp}` with the planned byte-level native
+tests; the UDP-leg glue block in `lan_recon_engine.cpp` emits one query per host,
+applies the SSDP > mDNS > NBNS precedence guard (`local_name[0] == '\0'`), and
+writes the parsed computer name into `LanHost::name`. `LAN_PORT_NBNS = 13` added to
+the port bitmask. All DoD scenarios covered by the native suite before merge.
+
+**Field follow-on.** Testing the same day on a crowded LAN surfaced a gap in the
+engine's control path: the automatic post-sweep probe was TCP-only on the gateway,
+so Windows hosts with open 445/tcp never received the NBNS query through the
+operator's normal "Inspect" flow. That trigger-site issue is not a wire-layer
+regression and was closed by slice-0188 (NBNS auto-probe on SMB detection), not by
+an amendment here.

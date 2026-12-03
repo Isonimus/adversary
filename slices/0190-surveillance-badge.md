@@ -243,3 +243,38 @@ check is deferred past merge.
 ## As built
 
 (Filled in at merge.)
+
+## Amendment — 2026-12-03: as-built freeze
+
+Shipped on `main` at `987a69a` (PR #73, merged 2026-12-03) as designed. Shared
+plumbing had already landed as ADR-0189 (BadgeKind, BadgeTier, BadgeVerdict 66 B
+size-asserted, BadgeTargetKind, BADGE_HIT = 450 event + BadgeHitEventData
+payload, row-embedded `badges` field on NetworkInfo / BLEDeviceInfo).
+`src/utils/surveillance_classifier.{h,cpp,md}` carries the inline constexpr
+signature tables cross-verified from upstream repos (full credit block in the
+classifier README): 33 Flock OUI prefixes from `colonelpanichacks/flock-you`
+`main.cpp` target_ouis[] lines 164-185, ShotSpotter sensor OUI `D4:11:D6` from
+`operations-ivy/wigle-sync` `detect.py`, Flock BLE manufacturer `0x09C8`, Flock
+GATT UUID `e8ccbb38-9532-46a8-9fe5-1814df172e6f`, Nordic legacy DFU UUID, SSID
+substrings (`flock`, `penguin`, `fs ext battery`), Raven 16-bit services
+`0x3100`-`0x3500` (corrected from the earlier 128-bit mis-claim; fixed here and
+in the README). WiFi hook integrated between `runPmfSniffPass()` and
+`WIFI_SCAN_COMPLETED` publish; BLE hook inside `onResult` under existing
+`m_mutex`, with new service-UUID capture (bounded `uint16_t[8]` + one 128-bit
+slot) keeping the classifier pure.
+
+**Shipped labels** (15-char-safe for the row gutter):
+`surv: flock`, `surv: flock+`, `surv: flock-ble`, `surv: shotspt`,
+`surv: raven`, `surv: flock?`. All DoD scenarios met. 19 native tests cover
+every tier branch plus the `sizeof(BadgeVerdict) == 66` pin and label-drift
+pins. Native total moved 1335 → 1354.
+
+**Field.** Flashed on Cardputer against a home network: no regressions, no
+false positives on nearby APs, no SURVEILLANCE badges visible (expected in a
+Flock/Raven-free environment). A ~7 KB BSS delta observed on boot drove a
+same-session trim of ROGUE_AP's history table; the SURVEILLANCE side's own
+footprint (BLE service-UUID slots on `BLEDeviceInfo`) stayed as designed.
+
+**Carry-over.** Raw-IE retention + vendor-IE TLV match deferred to a LEDGER
+follow-up (would promote some current POSSIBLE/LIKELY verdicts to CONFIRMED on
+silicon-noisy OUIs; needs a `wifi_scanner` IE-retention design of its own).

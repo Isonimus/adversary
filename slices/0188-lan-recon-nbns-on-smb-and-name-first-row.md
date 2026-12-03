@@ -187,3 +187,24 @@ scenarios above are verified by:
 _To be filled in at merge: the shipped trigger block, measured per-host latency
 delta on a /24 with k Windows hosts, and confirmation of each DoD scenario on the
 operator's test LAN including the row-render behaviour with and without a name._
+
+## Amendment — 2026-12-03: as-built freeze
+
+Shipped on `main` at `8c6710c` (direct push, FF-merged with slices 0187 and
+ADR-0189 approval) as designed. The piggyback NBNS trigger landed in
+`lan_recon_engine.cpp` inside `probeHostAt(TCP)`, scoped to hosts whose
+`local_mask` had `LAN_PORT_SMB` set and `local_name` empty, cancel-flag-checked
+both ways, running under the engine's existing single worker (no new queue, no
+fan-out). The precedence guard preserved the slice-0182 rule. Row-render path
+swapped from inline MAC snprintf to the new pure `lanHostPrimaryLabel()` helper
+in `lan_host.h`; 4 native tests in `test/test_lan_host_label/` cover
+name-present, MAC-fallback, truncation, and null/zero-len rejection. Right-side
+ident slot simplified to banner-only. Field testing on a crowded LAN confirmed
+the Windows-SMB-host case shows a hostname on the primary line within one
+Inspect pass. All DoD scenarios met.
+
+**Field follow-on.** The pre-existing `rightContent_[16]` footer buffer
+truncated the widened sweep status; fixed at `3150fd3` (32-byte bump) and
+`5b6aba4` (per-state compact reformat plus host-row ports/banner truncation and
+StatusBar centerContent clipping). Those live on `main` as separate commits;
+not amendments here.
