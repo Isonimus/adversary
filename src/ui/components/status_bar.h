@@ -9,6 +9,8 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
+#include <cstring>
 #include "../theme.h"
 #include "../../config/config.h"
 #include "../../hal/storage/sd_manager.h"
@@ -366,14 +368,34 @@ public:
         xPos = renderCapStatus(display, xPos);
         xPos = renderHeapBadge(display, xPos);
         
-        // Custom center content
+        // Custom center content, right-anchored to xPos - 8 and clipped
+        // so it never bleeds into the title on the left. The title stays
+        // verbatim (operator needs the view name legible); the center
+        // content truncates with a trailing '.' when a long SSID would
+        // overlap. Observed on LAN RECON with a long network name
+        // (slice-0188 field test).
         if (centerContent && centerContent[0] != '\0') {
-            int16_t contentX = xPos - 8;
-            int16_t contentLen = strlen(centerContent) * theme::FONT_CELL_WIDTH;
-            
-            display.setTextColor(centerColor);
-            display.setCursor(contentX - contentLen, TEXT_Y);
-            display.print(centerContent);
+            const int16_t rightEdge = xPos - 8;
+            const int16_t titleRightEdge = 5 + static_cast<int16_t>(strlen(title)) *
+                                                theme::FONT_CELL_WIDTH;
+            const int16_t gap = 6;  // keep at least one blank cell between title and SSID
+            const int16_t availPx = rightEdge - titleRightEdge - gap;
+            if (availPx > theme::FONT_CELL_WIDTH) {
+                const size_t availCols = static_cast<size_t>(availPx / theme::FONT_CELL_WIDTH);
+                char trimmed[48];
+                const size_t srcLen = strnlen(centerContent, sizeof(trimmed) - 1);
+                const size_t copyLen = (srcLen <= availCols) ? srcLen : availCols;
+                memcpy(trimmed, centerContent, copyLen);
+                trimmed[copyLen] = '\0';
+                if (srcLen > availCols && copyLen > 0) {
+                    trimmed[copyLen - 1] = '.';
+                }
+                const int16_t contentLen = static_cast<int16_t>(copyLen) *
+                                           theme::FONT_CELL_WIDTH;
+                display.setTextColor(centerColor);
+                display.setCursor(rightEdge - contentLen, TEXT_Y);
+                display.print(trimmed);
+            }
         }
     }
     

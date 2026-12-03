@@ -269,20 +269,32 @@ void LanReconScreen::update() {
 }
 
 void LanReconScreen::refreshFooter() {
+    // The footer's right column shares the strip with ENTER:Actions and `:Back,
+    // which leaves roughly ~18 chars at Cardputer font 1. Formats below each stay
+    // under that budget: progress focus during sweep/probe (host count is already
+    // visible as the list length), outcome focus once the sweep settles.
     char right[32];
+    const unsigned swept = (g_engine ? g_engine->swept() : 0u);
+    const unsigned total = (g_engine ? g_engine->sweepTotal() : 0u);
+    const unsigned hosts = static_cast<unsigned>(g_engine ? g_engine->hosts().size() : 0u);
     LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
-    const char* label = "IDLE";
     switch (st) {
-        case LanReconState::SWEEPING:  label = "SWEEP";  break;
-        case LanReconState::PROBING:   label = "PROBE";  break;
-        case LanReconState::DONE:      label = "DONE";   break;
-        case LanReconState::CANCELLED: label = "CANCEL"; break;
-        default: break;
+        case LanReconState::SWEEPING:
+            snprintf(right, sizeof(right), "SWEEP %u/%u", swept, total);   // <= 13 ch
+            break;
+        case LanReconState::PROBING:
+            snprintf(right, sizeof(right), "PROBE %u/%u", swept, total);   // <= 13 ch
+            break;
+        case LanReconState::DONE:
+            snprintf(right, sizeof(right), "DONE  %u hosts", hosts);       // <= 15 ch
+            break;
+        case LanReconState::CANCELLED:
+            snprintf(right, sizeof(right), "CANC %u/%u  %uh", swept, total, hosts);  // <= 17 ch
+            break;
+        default:
+            snprintf(right, sizeof(right), "IDLE");
+            break;
     }
-    snprintf(right, sizeof(right), "%s %u/%u  %u hosts",
-             label, static_cast<unsigned>((g_engine ? g_engine->swept() : 0u)),
-             static_cast<unsigned>((g_engine ? g_engine->sweepTotal() : 0u)),
-             static_cast<unsigned>(g_engine ? g_engine->hosts().size() : 0u));
     footerHints_.setRightContent(right);
 }
 
@@ -361,8 +373,21 @@ void LanReconScreen::drawList(Canvas& canvas) {
             // Secondary line: probe-state label + banner snippet (both small/dim).
             // The label covers the four slice-0179 states: probing / not probed /
             // no open ports / comma-joined port list.
+            //
+            // Layout budget: at font 1 (6 px / cell) the row has
+            //   ports:  x=20 .. x=92   (12 cols)
+            //   banner: x=96 .. x=240  (24 cols, right-aligned)
+            // Longer open-port counts and longer banners get truncated with a
+            // trailing '.' so they never collide. The details screen carries
+            // the full strings verbatim.
+            constexpr size_t kPortsCols = 12;
+            constexpr size_t kBannerCols = 24;
             char ports[32];
             lanHostPortsLabel(h, ports, sizeof(ports));
+            if (strlen(ports) > kPortsCols) {
+                ports[kPortsCols - 1] = '.';
+                ports[kPortsCols]     = '\0';
+            }
             c.setTextColor(theme::TEXT_SECONDARY());
             c.setCursor(20, y + 12);
             c.print(ports);
@@ -376,10 +401,14 @@ void LanReconScreen::drawList(Canvas& canvas) {
             if (h.banner[0]) {
                 strncpy(ident, h.banner, sizeof(ident) - 1);
                 ident[sizeof(ident) - 1] = '\0';
+                if (strlen(ident) > kBannerCols) {
+                    ident[kBannerCols - 1] = '.';
+                    ident[kBannerCols]     = '\0';
+                }
             }
             if (ident[0]) {
                 // Right-align: compute the x so a 24-char slot sits against the edge.
-                c.setCursor(config::SCREEN_WIDTH - 24 * theme::FONT_CELL_WIDTH, y + 12);
+                c.setCursor(config::SCREEN_WIDTH - kBannerCols * theme::FONT_CELL_WIDTH, y + 12);
                 c.print(ident);
             }
         },
