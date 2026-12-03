@@ -396,7 +396,11 @@ private:
     std::vector<FooterHint> hints_;
     int selectedIndex_ = -1;
     bool hasFocus_ = false;
-    char rightContent_[16] = {0};  // Right-side content (e.g., "1/10")
+    // Right-side content. Sized to hold the LAN recon sweep counter
+    // ("CANCEL 254/254 254 hosts" = 24 chars) without truncation; the previous
+    // 16-byte buffer cropped "DONE 254/254  N hosts" to "DONE 254/254  N",
+    // hiding the trailing digits of the host count.
+    char rightContent_[32] = {0};
     
     /**
      * @brief Calculate pixel width of a hint
