@@ -10,6 +10,8 @@
 #include <vector>
 #include <mutex>
 
+#include "utils/passive_classifier.h"
+
 namespace adversary {
 
 /**
@@ -24,6 +26,16 @@ struct BLEDeviceInfo {
     uint16_t manufacturerId;
     std::string serviceData;
     uint32_t lastSeen;
+
+    // Service UUID capture for passive classifiers (ADR-0189).
+    // Bounded arrays keep the row copyable and the classifier pure (no NimBLE dep).
+    static constexpr size_t kMaxServiceUuid16 = 8;
+    uint16_t service_uuid16[kMaxServiceUuid16] = {0};
+    uint8_t  service_uuid16_count = 0;
+    uint8_t  service_uuid128[16] = {0};   // first 128-bit service UUID seen (big-endian bytes)
+    bool     has_service_uuid128 = false;
+
+    BadgeVerdict badges;                  ///< Passive-classifier verdict (ADR-0189); default NONE.
 };
 
 // Placeholder stored in BLEDeviceInfo::name when the advertiser broadcasts no name (NimBLE
