@@ -124,6 +124,17 @@ public:
     }
 
     /**
+     * Find host index by IP (network byte order). Returns -1 if absent.
+     * Used by slice-0186's retry pass to skip targets already resolved.
+     */
+    int findByIp(uint32_t ip_be) const {
+        for (size_t i = 0; i < count_; ++i) {
+            if (hosts_[i].ip == ip_be) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    /**
      * Upsert from an ARP discovery. Returns {index, inserted}: inserted=true
      * when this MAC is first-seen. first_seen_ms is set only on insert;
      * last_seen_ms and ip are always refreshed. Returns index=-1 if the table

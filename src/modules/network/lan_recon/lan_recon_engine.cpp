@@ -1,6 +1,7 @@
 /**
  * @file lan_recon_engine.cpp
- * @brief ARP sweep + bounded TCP probes over an already-joined STA (slice-0178).
+ * @brief ARP sweep + bounded TCP probes over an already-joined STA
+ *        (slice-0178 structure, slice-0186 promiscuous sweep path).
  */
 
 #include "lan_recon_engine.h"
@@ -14,6 +15,7 @@
 
 #ifdef ESP32
 #include <Arduino.h>
+#include <esp_wifi.h>
 #include <lwip/ip_addr.h>
 #include <lwip/etharp.h>
 #include <lwip/netif.h>
@@ -82,7 +84,7 @@ LanReconEngine::HostsLock::~HostsLock() {
 
 LanReconEngine::LanReconEngine()
     : hosts_(),
-      tap_(),
+      sniffer_(),
       ssid_{0},
       self_mac_{0},
       self_ip_(0),
@@ -137,12 +139,18 @@ bool LanReconEngine::start(const char* ssid, uint32_t self_ip_be, uint32_t gatew
     ssid_[sizeof(ssid_) - 1] = '\0';
 
 #ifdef ESP32
-    if (!LanL2Tap::getStationMac(self_mac_)) {
-        LOG_W("LANENG", "start: getStationMac failed");
+    if (esp_wifi_get_mac(WIFI_IF_STA, self_mac_) != ESP_OK) {
+        LOG_W("LANENG", "start: esp_wifi_get_mac failed");
         return false;
     }
-    // tap_.open() is currently a no-op shim (esp_vfs_l2tap missing from the libs); the
-    // etharp-based sweep below does not need it. See ADR-0176 pivot note / LEDGER.
+    // slice-0186: promiscuous sniffer runs for the engine's lifetime so hosts that
+    // announce themselves after the sweep (gratuitous ARP, delayed replies) land in
+    // the table without a re-sweep. Fail loud if the driver refuses promiscuous mode:
+    // the sweep cannot see replies without it.
+    if (!sniffer_.start()) {
+        LOG_W("LANENG", "start: sniffer_.start() failed");
+        return false;
+    }
 
     state_.store(LanReconState::SWEEPING);
     running_.store(true);
@@ -151,7 +159,7 @@ bool LanReconEngine::start(const char* ssid, uint32_t self_ip_be, uint32_t gatew
         /*priority*/ 1, &task_, /*core*/ 0);
     if (rc != pdPASS) {
         LOG_W("LANENG", "start: xTaskCreate failed: %d", (int)rc);
-        tap_.close();
+        sniffer_.stop();
         running_.store(false);
         state_.store(LanReconState::IDLE);
         return false;
@@ -176,7 +184,7 @@ void LanReconEngine::stop() {
     while (running_.load() && (millis() - t0) < kStopBudgetMs) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    tap_.close();
+    sniffer_.stop();
     task_ = nullptr;
 #endif
 }
@@ -231,65 +239,87 @@ void LanReconEngine::runTask() {
 }
 
 namespace {
-constexpr uint32_t ARP_GATEWAY_TIMEOUT_MS = 400;  // longer first dibs for the gateway
+constexpr uint32_t ARP_INTER_TX_DELAY_MS = 2;     // pace the broadcasts so the TX queue breathes
+constexpr uint32_t ARP_SWEEP_DRAIN_MS    = 1500;  // final window for straggling replies
+constexpr uint32_t ARP_RETRY_DRAIN_MS    = 1000;  // retry window after re-firing unseen IPs
+/// Drain + yield every N TX during the sweep fan-out and retry pass. 8 keeps ring
+/// occupancy well under its 64-entry cap at the measured ~50 replies/s peak and still
+/// gives the WiFi TX queue room to breathe between bursts. Must be a power of two so
+/// the hot-path check stays a mask, not a modulo.
+constexpr uint32_t ARP_TX_DRAIN_EVERY    = 8;
+static_assert((ARP_TX_DRAIN_EVERY & (ARP_TX_DRAIN_EVERY - 1)) == 0,
+              "ARP_TX_DRAIN_EVERY must be a power of two (used as a bit mask below)");
 } // namespace
 
-bool LanReconEngine::probeOneArp(void* netif_handle, uint32_t target_be,
-                                  uint32_t timeout_ms) {
+void LanReconEngine::sendArpRequest(void* netif_handle, uint32_t target_be) {
     auto* nif = static_cast<struct netif*>(netif_handle);
     ip4_addr_t tgt;
     tgt.addr = target_be;
     etharp_request(nif, &tgt);
+}
 
-    uint32_t t0 = millis();
-    struct eth_addr* mac_ret = nullptr;
-    const ip4_addr_t* ip_ret = nullptr;
-    while ((millis() - t0) < timeout_ms && !cancel_.load()) {
-        if (etharp_find_addr(nif, &tgt, &mac_ret, &ip_ret) >= 0 && mac_ret) {
-            uint8_t reply_mac[6];
-            memcpy(reply_mac, mac_ret->addr, 6);
-            bool inserted = false;
-            int  res_index = -1;
-            {
-                HostsLock lock(this);
-                auto res = hosts_.upsertArp(reply_mac, target_be, millis());
-                res_index = res.index;
-                inserted  = res.inserted;
-                if (res_index >= 0 && target_be == gateway_ip_) {
-                    hosts_.setFlag(res_index, LAN_HOST_FLAG_GATEWAY, true);
-                }
-                // slice-0184: OUI vendor tag on first-insert. Lookup is pure
-                // and ~30-entry bsearch, so running it under the hosts lock
-                // is cheap. Miss leaves the field empty; UI omits the Vendor
-                // line when empty. Real SD-backed table ships with the
-                // surveillance-detector epic.
-                if (inserted && res_index >= 0) {
-                    char vendor[12];
-                    if (lookupOui(reply_mac, vendor, sizeof(vendor))) {
-                        hosts_.setVendor(res_index, vendor);
-                    }
-                }
-            }
-            if (inserted) {
-                EventData ev(EventType::LAN_HOST_DISCOVERED);
-                strncpy(ev.payload.lanHost.ssid, ssid_,
-                        sizeof(ev.payload.lanHost.ssid) - 1);
-                ev.payload.lanHost.ssid[sizeof(ev.payload.lanHost.ssid) - 1] = '\0';
-                memcpy(ev.payload.lanHost.mac, reply_mac, 6);
-                ev.payload.lanHost.ip = target_be;
-                ev.payload.lanHost.ports_mask = 0;
-                ev.payload.lanHost.banner[0] = '\0';
-                EventBus::getInstance().queue(ev);
-            }
-            return true;
+void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
+    // Drop our own echoed broadcasts: we send with self_mac_ as the sender, and the
+    // sniffer sees those on the air too. parseArpReply has already filtered to OPER=reply,
+    // but a reply with our own MAC would be a device impersonating us (rare but possible).
+    if (memcmp(reply.reply_mac, self_mac_, 6) == 0) return;
+    if (reply.reply_ip_be == self_ip_) return;
+
+    bool inserted  = false;
+    int  res_index = -1;
+    {
+        HostsLock lock(this);
+        auto res = hosts_.upsertArp(reply.reply_mac, reply.reply_ip_be, millis());
+        res_index = res.index;
+        inserted  = res.inserted;
+        if (res_index >= 0 && reply.reply_ip_be == gateway_ip_) {
+            hosts_.setFlag(res_index, LAN_HOST_FLAG_GATEWAY, true);
         }
-        vTaskDelay(pdMS_TO_TICKS(10));
+        // slice-0184: OUI vendor tag on first-insert only. ~30-entry bsearch, cheap under
+        // the hosts lock. Miss leaves the vendor field empty; the UI omits that line.
+        if (inserted && res_index >= 0) {
+            char vendor[12];
+            if (lookupOui(reply.reply_mac, vendor, sizeof(vendor))) {
+                hosts_.setVendor(res_index, vendor);
+            }
+        }
     }
-    return false;
+    if (inserted) {
+        EventData ev(EventType::LAN_HOST_DISCOVERED);
+        strncpy(ev.payload.lanHost.ssid, ssid_, sizeof(ev.payload.lanHost.ssid) - 1);
+        ev.payload.lanHost.ssid[sizeof(ev.payload.lanHost.ssid) - 1] = '\0';
+        memcpy(ev.payload.lanHost.mac, reply.reply_mac, 6);
+        ev.payload.lanHost.ip         = reply.reply_ip_be;
+        ev.payload.lanHost.ports_mask = 0;
+        ev.payload.lanHost.banner[0]  = '\0';
+        EventBus::getInstance().queue(ev);
+    }
+}
+
+void LanReconEngine::drainSnifferOnce() {
+    LanSniffArpEntry e;
+    while (sniffer_.pop(&e)) ingestArpReply(e);
+}
+
+void LanReconEngine::drainSnifferWindow(uint32_t window_ms) {
+    uint32_t t0 = millis();
+    while ((millis() - t0) < window_ms && !cancel_.load()) {
+        LanSniffArpEntry e;
+        if (sniffer_.pop(&e)) {
+            ingestArpReply(e);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
 }
 
 void LanReconEngine::sweepArp() {
-    // Compute the host range from self_ip and netmask. All values are network-order.
+    // slice-0186: TX via etharp_request fan-out (unchanged from Phase 1), RX via the
+    // promiscuous sniffer the engine owns for its lifetime. The old per-target poll of
+    // lwIP's ARP cache is retired: the sniffer sees every reply on the air, including
+    // ones lwIP would not cache (replies to peers, gratuitous ARPs) and the slice-0185
+    // L2TAP attempt is in reflog only (ADR-0176 amended).
+
     uint32_t network_be   = self_ip_ & netmask_;
     uint32_t broadcast_be = network_be | ~netmask_;
     uint32_t net_h  = ntohl(network_be);
@@ -297,50 +327,66 @@ void LanReconEngine::sweepArp() {
     if (bcst_h <= net_h + 1) return;  // /31 or /32: nothing to sweep
     sweep_total_ = bcst_h - net_h - 1;
 
-    // lwIP etharp pivot: we drive the STA netif's ARP table directly rather than crafting
-    // raw Ethernet frames through esp_vfs_l2tap (ADR-0176's original path; unavailable in
-    // the current Arduino-ESP32 prebuilt libs). After WiFi association the STA is lwIP's
-    // default netif, so netif_default is the right handle to drive etharp.
     struct netif* nif = netif_default;
     if (!nif) {
         LOG_W("LANENG", "sweepArp: netif_default is null");
         return;
     }
 
-    // Gateway early-ping (improvement 2): the gateway is the most interesting /24 member
-    // and almost always up, so we probe it first with a longer timeout. A cached entry
-    // from DHCP typically returns on the first poll.
+    // Gateway first: fire its request before the walk so its reply usually lands during
+    // the broadcast fan-out and the UI sees the gateway row immediately.
     if (gateway_ip_ != 0 && gateway_ip_ != self_ip_) {
-        probeOneArp(nif, gateway_ip_, ARP_GATEWAY_TIMEOUT_MS);
+        sendArpRequest(nif, gateway_ip_);
     }
 
-    // First pass: broad walk. Track misses so the retry pass can catch transient losses
-    // (ARP broadcast can drop under load / in power-save). The buffer must span the FULL
-    // /24 range, not the host-table cap: a quiet /24 with a single live host at .200
-    // produces ~250 misses, and a buffer sized to the (capped) host table would discard
-    // the only address we needed to retry. 254 uint32 = 1 KB on the 4 KB task stack,
-    // well inside budget.
-    uint32_t misses[254];
-    size_t   miss_count = 0;
+    // Fan-out: broadcast one ARP request per /24 host, pacing with a short yield so the
+    // WiFi TX queue does not stall and the sniffer ring can be drained in-between. The
+    // short drain every 8 requests keeps ring occupancy well under its 64-entry cap.
     for (uint32_t h = net_h + 1; h < bcst_h && !cancel_.load(); ++h) {
         uint32_t target_be = htonl(h);
-        if (target_be == self_ip_) { ++swept_; continue; }
-        if (target_be == gateway_ip_) { ++swept_; continue; }  // done above
-
-        if (!probeOneArp(nif, target_be, ARP_REPLY_TIMEOUT_MS)) {
-            if (miss_count < (sizeof(misses) / sizeof(misses[0]))) {
-                misses[miss_count++] = target_be;
-            }
-        }
+        if (target_be == self_ip_)    { ++swept_; continue; }
+        if (target_be == gateway_ip_) { ++swept_; continue; }  // emitted above
+        sendArpRequest(nif, target_be);
         ++swept_;
+        if ((swept_ & (ARP_TX_DRAIN_EVERY - 1)) == 0) {
+            drainSnifferOnce();
+            vTaskDelay(pdMS_TO_TICKS(ARP_INTER_TX_DELAY_MS));
+        }
     }
 
-    // Second pass (improvement 1): retry the misses once. ARP replies that round-trip
-    // under <20 ms when the host is actually up often lose a single broadcast and
-    // come back on the second try.
-    for (size_t i = 0; i < miss_count && !cancel_.load(); ++i) {
-        probeOneArp(nif, misses[i], ARP_REPLY_TIMEOUT_MS);
+    // Main drain: wait up to ARP_SWEEP_DRAIN_MS for straggling replies.
+    drainSnifferWindow(ARP_SWEEP_DRAIN_MS);
+
+    // Retry pass: re-fire any /24 slot that did not land in hosts_ yet. upsertArp is
+    // idempotent on {mac, ip} so a re-seen host is a no-op; the retry is pure TX cost.
+    // Target cap matches Phase 1's old misses[] buffer sizing (254 slots).
+    uint32_t retried = 0;
+    for (uint32_t h = net_h + 1; h < bcst_h && !cancel_.load() && retried < 254; ++h) {
+        uint32_t target_be = htonl(h);
+        if (target_be == self_ip_ || target_be == gateway_ip_) continue;
+        bool already_seen;
+        {
+            // Match the HostsLock contract spelled out in lan_recon_engine.h: every
+            // read of a LanHost field is lock-held. Same-task serialisation makes the
+            // race window empty today, but taking the lock here keeps the invariant
+            // intact for any future UI-side writer that lands during SWEEPING.
+            HostsLock lock(this);
+            already_seen = hosts_.findByIp(target_be) >= 0;
+        }
+        if (already_seen) continue;
+        sendArpRequest(nif, target_be);
+        ++retried;
+        if ((retried & (ARP_TX_DRAIN_EVERY - 1)) == 0) {
+            drainSnifferOnce();
+            vTaskDelay(pdMS_TO_TICKS(ARP_INTER_TX_DELAY_MS));
+        }
     }
+    if (retried > 0) drainSnifferWindow(ARP_RETRY_DRAIN_MS);
+
+    LOG_W("LANENG", "sweep done: hosts=%u pushed=%u dropped=%u",
+          static_cast<unsigned>(hosts_.size()),
+          static_cast<unsigned>(sniffer_.pushed()),
+          static_cast<unsigned>(sniffer_.dropped()));
 }
 
 void LanReconEngine::publishHostUpdate(const LanHost& host) {

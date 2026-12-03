@@ -1,17 +1,20 @@
 /**
  * @file lan_recon_engine.h
- * @brief Orchestrator for LAN recon Phase 1b: ARP sweep + TCP probes (slice-0178).
+ * @brief Orchestrator for LAN recon: promiscuous ARP sweep + TCP probes
+ *        (slice-0178 structure, slice-0186 sweep path).
  *
- * The engine owns one LanHostTable, one LanL2Tap, and one worker. The worker sweeps the
- * local /24 with ARP, then probes a small fixed port set per discovered host. All work
- * stops promptly when stop() is called. Events are queued through EventBus so the UI
- * screen renders from the main loop context.
+ * The engine owns one LanHostTable, one LanSniffer, and one worker. The worker fires
+ * etharp_request broadcasts across the local /24; the sniffer runs in promiscuous mode
+ * and feeds parsed ARP replies into a ring the worker drains. The sniffer stays active
+ * for the engine's lifetime so hosts that announce themselves after the initial sweep
+ * also land in the table (slice-0186 passive refresh). All work stops promptly when
+ * stop() is called. Events are queued through EventBus so the UI renders from main loop.
  */
 
 #pragma once
 
 #include "lan_host.h"
-#include "lan_l2tap.h"
+#include "modules/network/lan_sniffer/lan_sniffer.h"
 
 #include <atomic>
 #include <cstdint>
@@ -106,13 +109,22 @@ private:
     static void taskTrampoline(void* arg);
     void runTask();
     void sweepArp();
-    bool probeOneArp(void* netif_handle, uint32_t target_be, uint32_t timeout_ms);
+    /// Emit one ARP request broadcast for target_be (network byte order) through
+    /// the default netif. The reply (if any) is picked up by the sniffer, not here.
+    void sendArpRequest(void* netif_handle, uint32_t target_be);
+    /// Drain the sniffer ring in a tight loop until empty.
+    void drainSnifferOnce();
+    /// Drain the sniffer ring for window_ms, yielding between empty pops so the
+    /// WiFi task can keep feeding the ring. Cancel-checked at loop head.
+    void drainSnifferWindow(uint32_t window_ms);
+    /// Upsert one parsed ARP reply into hosts_ with OUI tag + event emit.
+    void ingestArpReply(const LanSniffArpEntry& reply);
     void probeHostAt(int index, LanProbeScope scope);
     void publishHostUpdate(const LanHost& host);
 #endif
 
     LanHostTable      hosts_;
-    LanL2Tap          tap_;
+    LanSniffer        sniffer_;
     char              ssid_[33];
     uint8_t           self_mac_[6];
     uint32_t          self_ip_;
