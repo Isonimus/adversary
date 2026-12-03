@@ -281,3 +281,78 @@ Pure tests, no device needed. 11 tests total, auto-discovered via the
 _To be filled in at merge. This section converts the slice from "what we are
 about to do" to "what shipped", in past tense, confirming each DoD scenario
 was met or recording the deviation._
+
+## Amendment — 2026-12-03: as-built freeze
+
+Shipped on `main` at `e372cb7` (PR #71, merged 2026-12-03) as designed, with
+the four adversarial-pass fixes folded into the same commit.
+
+**What landed:**
+
+- `src/modules/network/lan_sniffer/` — new module. `LanSniffer` owns the WiFi
+  promiscuous rx callback, the LLC/SNAP + ARP ethertype signature check, the
+  FC-byte header-length computation (`macHeaderLen` covering plain Data / QoS
+  Data / 4-address / CCMP-protected variants, 24/26/30/32/34-byte headers),
+  and a 64-entry lock-free SPSC ring of `LanSniffArpEntry{reply_mac,
+  reply_ip_be}`. `g_instance_` resolves the callback → object; registered
+  before `esp_wifi_set_promiscuous(true)`, cleared after
+  `esp_wifi_set_promiscuous_rx_cb(nullptr)`.
+- `src/modules/network/lan_recon/lan_recon_engine.cpp` — rewired to own a
+  `LanSniffer sniffer_` member (lifetime-scoped to the engine, so the cb
+  outlives any in-flight fire), `sweepArp()` broadcasts ARP requests with
+  `ARP_TX_DRAIN_EVERY`-paced sniffer drains between sends,
+  `drainSnifferOnce()` and `drainSnifferWindow()` pop into
+  `ingestArpReply()` which upserts under `HostsLock`. `lan_l2tap.{h,cpp}`
+  deleted (the slice-0185 dead end).
+- `src/modules/network/lan_recon/lan_host.h` — added `findByIp(uint32_t
+  ip_be)`; the retry pass uses it under `HostsLock` to skip already-seen
+  targets without a second-pass broadcast.
+- `test/test_lan_sniffer/test_lan_sniffer.cpp` — 11 native tests: five
+  header-offset detectors (24/26/30/32/34), signature-mismatch reject,
+  non-Data-frame reject, too-short reject, the real on-device WPA2 capture
+  (regression anchor at offset 34 for the QoS+CCMP bring-up bug), SPSC
+  FIFO semantics, and ring-overflow bumps `dropped_` without bumping
+  `pushed_`. All green alongside the existing suite.
+
+**DoD scenarios confirmed:**
+
+- Hosts appear within sweep window: hardware smoke on the operator's WPA2
+  /24 reported `sweep done: hosts=2 pushed=2 dropped=0` (self + gateway),
+  matching the spike-measured 257/257 signature-match rate at first-boot
+  sweep cadence.
+- `stop()` within `kStopBudgetMs`: `static_assert` bounds on the cancel
+  budget held at build; teardown path logs any non-OK rc from
+  `esp_wifi_set_promiscuous_rx_cb(nullptr)` and
+  `esp_wifi_set_promiscuous(false)` instead of swallowing them.
+- Passive refresh past sweep end: promiscuous stays on for engine
+  lifetime by construction (sniffer owned as engine member, only `stop()`
+  tears it down).
+- Non-ARP data frames dropped in the callback with no allocation: fast
+  path is signature + op-filter + field extraction + ring push, nothing
+  else.
+- Ring overflow bumps `dropped_` without heap growth and without blocking
+  cancel: verified by `test_ring_overflow_bumps_drop_counter`.
+- Native suite passes: 11 new tests green (`pio test -e native`).
+- Device builds: `cardputer` and `m5stick` built serially with no new
+  warnings; CI no-new-warnings gate stayed green.
+
+**Adversarial-pass fixes folded in (same commit):**
+
+1. `hosts_.findByIp` in the retry pass now runs under `HostsLock` (was a
+   lock-free read against the write-under-lock table).
+2. `LanSniffer::stop()` logs non-OK driver rc instead of silently flipping
+   `active_=false` (fail-loud on teardown, matches CLAUDE.md §3).
+3. `ARP_TX_DRAIN_EVERY = 8` named constant with pow2 `static_assert`
+   replaces the bare `(swept_ & 0x07) == 0` mask at both call sites (no
+   magic values).
+4. Native `testPush` mirrors `pushed_.fetch_add` so overflow asserts can
+   confirm a dropped push does not bump the accepted-frames counter.
+
+**Deviations from the design section:** none. The spike-measured numbers
+(STA + promiscuous coexist cleanly; 257/257 cleartext ARP from the rx cb;
+50 replies/s peak vs 63 usable ring slots → 3 orders of magnitude of
+headroom) all held in the hardware smoke.
+
+**Follow-up (open, LEDGER-tracked):** widen the rx cb to DHCP / mDNS /
+SSDP / NBNS when a second consumer lands — rule of three, one consumer
+today. Kept in LEDGER as `[deferred]`.
