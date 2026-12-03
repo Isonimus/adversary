@@ -358,6 +358,117 @@ size_t buildMdnsServicesQuery(uint8_t* out, size_t out_len, uint16_t txn_id) {
     return kTotal;
 }
 
+size_t buildNbnsNodeStatusQuery(uint8_t* out, size_t out_len, uint16_t txn_id) {
+    // RFC 1002 4.2.17 NBSTAT query. Header(12) + encoded-name(34) + QTYPE+QCLASS(4) = 50.
+    // First-level encoded name for wildcard "*" padded with 15 nulls:
+    //   '*' (0x2A) → high nibble 2 → 'C', low nibble A → 'K'
+    //   0x00 (×15) → high nibble 0 → 'A', low nibble 0 → 'A'  (30 'A's)
+    // → "CK" + 30 * 'A'. Prefixed with length 0x20 (32), terminated with 0x00.
+    constexpr size_t kTotal = 50;
+    if (out_len < kTotal) return 0;
+
+    out[0]  = static_cast<uint8_t>(txn_id >> 8);
+    out[1]  = static_cast<uint8_t>(txn_id & 0xff);
+    out[2]  = 0x00; out[3]  = 0x00;   // Flags: standard query, not broadcast.
+    out[4]  = 0x00; out[5]  = 0x01;   // QDCOUNT = 1
+    out[6]  = 0x00; out[7]  = 0x00;   // ANCOUNT
+    out[8]  = 0x00; out[9]  = 0x00;   // NSCOUNT
+    out[10] = 0x00; out[11] = 0x00;   // ARCOUNT
+
+    out[12] = 0x20;                   // encoded-name length
+    out[13] = 'C'; out[14] = 'K';     // '*' encoded
+    for (size_t i = 15; i < 15 + 30; ++i) out[i] = 'A';  // 15 null bytes encoded
+    out[45] = 0x00;                   // name terminator
+
+    out[46] = 0x00; out[47] = 0x21;   // QTYPE  = NBSTAT (0x0021)
+    out[48] = 0x00; out[49] = 0x01;   // QCLASS = IN     (0x0001)
+    return kTotal;
+}
+
+namespace {
+
+/// Skip one DNS-shaped name starting at `pos`. Returns bytes consumed on success,
+/// or -1 on malformed input (length byte > 63 that is not a compression pointer,
+/// pointer without the second byte, or name that never terminates inside `n`).
+/// Does NOT follow pointers: caller only needs to advance the cursor past the
+/// name; the name itself is not read.
+int dnsNameSkip(const uint8_t* dgram, size_t n, size_t pos) {
+    const size_t start = pos;
+    while (pos < n) {
+        const uint8_t b = dgram[pos];
+        if (b == 0x00) return static_cast<int>(pos + 1 - start);
+        if ((b & 0xc0) == 0xc0) {                // 14-bit pointer
+            if (pos + 2 > n) return -1;
+            return static_cast<int>(pos + 2 - start);
+        }
+        if ((b & 0xc0) != 0x00) return -1;       // reserved length bits set
+        pos += 1 + b;
+    }
+    return -1;
+}
+
+} // namespace
+
+bool parseNbnsComputerName(const uint8_t* dgram, size_t n,
+                           char* out, size_t out_len) {
+    if (!out || out_len == 0) return false;
+    out[0] = '\0';
+    if (!dgram || n < 12) return false;
+
+    // QDCOUNT must be 1 and ANCOUNT >= 1. Any other shape is not our reply.
+    const uint16_t qdcount = (uint16_t(dgram[4]) << 8) | dgram[5];
+    const uint16_t ancount = (uint16_t(dgram[6]) << 8) | dgram[7];
+    if (qdcount != 1 || ancount == 0) return false;
+
+    size_t pos = 12;
+    const int qname_len = dnsNameSkip(dgram, n, pos);
+    if (qname_len < 0) return false;
+    pos += static_cast<size_t>(qname_len);
+    if (pos + 4 > n) return false;
+    pos += 4;  // QTYPE + QCLASS
+
+    const int aname_len = dnsNameSkip(dgram, n, pos);
+    if (aname_len < 0) return false;
+    pos += static_cast<size_t>(aname_len);
+
+    // Answer RR fixed header: TYPE(2) CLASS(2) TTL(4) RDLENGTH(2).
+    if (pos + 10 > n) return false;
+    const uint16_t atype = (uint16_t(dgram[pos]) << 8) | dgram[pos + 1];
+    if (atype != 0x0021) return false;  // only NBSTAT; reject NB (0x0020) etc.
+    const uint16_t rdlength = (uint16_t(dgram[pos + 8]) << 8) | dgram[pos + 9];
+    pos += 10;
+    if (pos + rdlength > n || rdlength < 1) return false;
+
+    const uint8_t num_names = dgram[pos];
+    const size_t  entries_room = rdlength - 1;
+    if (static_cast<size_t>(num_names) * 18 > entries_room) return false;
+    pos += 1;
+
+    for (uint8_t i = 0; i < num_names; ++i) {
+        const uint8_t* name  = dgram + pos;
+        const uint8_t suffix = dgram[pos + 15];
+        const uint8_t flags_hi = dgram[pos + 16];
+        const bool    group  = (flags_hi & 0x80) != 0;
+        pos += 18;
+
+        if (suffix != 0x00 || group) continue;
+
+        // Trim trailing spaces; reject control bytes / 8-bit values.
+        size_t end = 15;
+        while (end > 0 && name[end - 1] == ' ') --end;
+        if (end == 0) continue;
+        if (end >= out_len) end = out_len - 1;
+        for (size_t k = 0; k < end; ++k) {
+            const uint8_t c = name[k];
+            if (c < 0x20 || c >= 0x7f) { out[0] = '\0'; return false; }
+            out[k] = static_cast<char>(c);
+        }
+        out[end] = '\0';
+        return true;
+    }
+    return false;
+}
+
 bool parseSsdpLocation(const char* resp, size_t resp_len,
                        char* out_url, size_t out_url_len) {
     if (!out_url || out_url_len == 0) return false;

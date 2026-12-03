@@ -33,10 +33,11 @@ enum LanProbedPort : uint8_t {
     LAN_PORT_RTSP        = 9,   // 554/tcp    IP camera RTSP (slice-0183)
     LAN_PORT_VNC         = 10,  // 5900/tcp   VNC remote-control (slice-0183)
     LAN_PORT_TCP_LAST    = 10,  // highest TCP bit index (inclusive)
-    // --- UDP ports (bits 11..12) ---
+    // --- UDP ports (bits 11..13) ---
     LAN_PORT_MDNS        = 11,  // 5353/udp   mDNS (slice-0180)
     LAN_PORT_SSDP        = 12,  // 1900/udp   SSDP (slice-0180)
-    LAN_PORT_COUNT       = 13
+    LAN_PORT_NBNS        = 13,  // 137/udp    NBNS NBSTAT (slice-0187)
+    LAN_PORT_COUNT       = 14
 };
 
 /// Mask of all TCP port bits; `Scan TCP` wipes these before accumulating.
@@ -48,7 +49,7 @@ constexpr uint32_t LAN_PORT_TCP_MASK =
 
 /// Mask of all UDP port bits; `Scan UDP` wipes these before accumulating.
 constexpr uint32_t LAN_PORT_UDP_MASK =
-    (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP);
+    (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP) | (1u << LAN_PORT_NBNS);
 
 /// Flags bitfield for LanHost::flags.
 enum LanHostFlag : uint8_t {
@@ -241,7 +242,7 @@ inline size_t lanHostPortsLabel(const LanHost& host, char* out, size_t out_len) 
         {LAN_PORT_HTTP_ALT, "8080"}, {LAN_PORT_LOCKDOWN, "62078"},
         {LAN_PORT_PRINTER_RAW, "9100"}, {LAN_PORT_RTSP, "554"},
         {LAN_PORT_VNC, "5900"}, {LAN_PORT_MDNS, "mDNS"},
-        {LAN_PORT_SSDP, "SSDP"},
+        {LAN_PORT_SSDP, "SSDP"}, {LAN_PORT_NBNS, "NBNS"},
     };
     size_t written = 0;
     out[0] = '\0';
