@@ -167,6 +167,24 @@ struct LanHostEventData {
     char     banner[48];     // latest banner snippet, may be empty
 };
 
+/**
+ * @brief Passive-classifier badge-hit payload (ADR-0189).
+ *
+ * Emitted once per row whose classifier produced a non-NONE verdict. The
+ * target identifier is the row's MAC: BSSID for WiFi, device address for
+ * BLE. Subscribers filter by `target_kind` or `kind`. Label and reason are
+ * copies of the verdict's strings, captured at publish time so a later
+ * row mutation does not change what the event carries.
+ */
+struct BadgeHitEventData {
+    uint8_t  kind;              // BadgeKind
+    uint8_t  tier;              // BadgeTier
+    uint8_t  target_kind;       // BadgeTargetKind (0=WiFi, 1=BLE)
+    uint8_t  target_mac[6];
+    char     label[16];
+    char     reason[48];
+};
+
 
 /**
  * @brief Event data container with typed payloads
@@ -194,6 +212,7 @@ struct EventData {
         StateEventData state;
         ScreenEventData screen;
         LanHostEventData lanHost;
+        BadgeHitEventData badgeHit;
 
         void* custom;  // For extensibility
     } payload;

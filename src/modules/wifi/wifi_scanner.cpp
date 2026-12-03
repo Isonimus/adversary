@@ -9,6 +9,7 @@
 #include "utils/log.h"
 #include "utils/wifi_utils.h"
 #include "utils/rsn_ie_parser.h"
+#include "utils/surveillance_classifier.h"
 
 #ifndef UNIT_TEST
 #include <Arduino.h>
@@ -287,6 +288,28 @@ void WiFiScanner::processResults() {
     // between scan completion and the WIFI_SCAN_COMPLETED event so every
     // consumer sees the bits already on the record (ADR-0153, slice-0154).
     runPmfSniffPass();
+
+    // Passive-classifier pass (ADR-0189, slice-0190). Pure read over the
+    // just-assembled rows. Each non-NONE verdict is embedded on the row
+    // and publishes one BADGE_HIT so subscribers (details screen, future
+    // dashboard) do not have to re-scan the list themselves.
+    for (auto& net : m_networks) {
+        BadgeVerdict v = classifyWifiRowForSurveillance(net);
+        if (v.kind == BadgeKind::NONE) continue;
+        net.badges = v;
+        adversary::EventData ev(adversary::EventType::BADGE_HIT);
+        ev.payload.badgeHit.kind = static_cast<uint8_t>(v.kind);
+        ev.payload.badgeHit.tier = static_cast<uint8_t>(v.tier);
+        ev.payload.badgeHit.target_kind = static_cast<uint8_t>(BadgeTargetKind::WIFI);
+        memcpy(ev.payload.badgeHit.target_mac, net.bssid, 6);
+        strncpy(ev.payload.badgeHit.label, v.label,
+                sizeof(ev.payload.badgeHit.label) - 1);
+        ev.payload.badgeHit.label[sizeof(ev.payload.badgeHit.label) - 1] = '\0';
+        strncpy(ev.payload.badgeHit.reason, v.reason,
+                sizeof(ev.payload.badgeHit.reason) - 1);
+        ev.payload.badgeHit.reason[sizeof(ev.payload.badgeHit.reason) - 1] = '\0';
+        adversary::EventBus::getInstance().publish(ev);
+    }
 
     m_scanCount++;
     m_lastScanTime = millis();

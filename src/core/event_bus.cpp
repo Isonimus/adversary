@@ -111,6 +111,7 @@ const char* eventTypeToString(EventType type) {
         // LAN Recon
         case EventType::LAN_HOST_DISCOVERED:   return "LAN_HOST_DISCOVERED";
         case EventType::LAN_HOST_UPDATED:      return "LAN_HOST_UPDATED";
+        case EventType::BADGE_HIT:             return "BADGE_HIT";
 
         default:                               return "UNKNOWN_EVENT";
     }

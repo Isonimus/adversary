@@ -124,6 +124,11 @@ enum class EventType : uint16_t {
     LAN_HOST_DISCOVERED = 440,  // First time a MAC appears on the current SSID
     LAN_HOST_UPDATED    = 441,  // Subsequent probe added a port or banner
 
+    // =========================================================================
+    // Passive-classifier badges (450-459) — ADR-0189
+    // =========================================================================
+    BADGE_HIT = 450,            // SURVEILLANCE / ROGUE_AP / future badge fired
+
     // Sentinel for array sizing
     _EVENT_COUNT = 500
 };

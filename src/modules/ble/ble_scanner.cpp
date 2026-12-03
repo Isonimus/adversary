@@ -7,6 +7,10 @@
 #include "ble_utils.h"
 #include "../system/system_manager.h"
 #include "utils/log.h"
+#include "utils/surveillance_classifier.h"
+#include "core/event_bus.h"
+
+#include <cstring>
 
 namespace adversary {
 
@@ -128,6 +132,53 @@ size_t BLEScanner::getDeviceCount() {
     return m_devices.size();
 }
 
+namespace {
+
+// Copy the advertised device's service UUIDs into the passive-classifier slots
+// on BLEDeviceInfo (ADR-0189, slice-0190). Fills all 16-bit UUIDs up to the
+// bounded array; keeps the first 128-bit UUID seen. 32-bit UUIDs are ignored
+// (no classifier consumes them today).
+void captureServiceUuids(NimBLEAdvertisedDevice* adv, BLEDeviceInfo& info) {
+    info.service_uuid16_count = 0;
+    info.has_service_uuid128 = false;
+    const size_t count = adv->getServiceUUIDCount();
+    for (size_t i = 0; i < count; ++i) {
+        NimBLEUUID u = adv->getServiceUUID(i);
+        const uint8_t bits = u.bitSize();
+        if (bits == 16 && info.service_uuid16_count < BLEDeviceInfo::kMaxServiceUuid16) {
+            info.service_uuid16[info.service_uuid16_count++] = static_cast<uint16_t>(
+                u.getNative()->u16.value);
+        } else if (bits == 128 && !info.has_service_uuid128) {
+            const uint8_t* src = u.getNative()->u128.value;
+            // NimBLE stores 128-bit UUIDs little-endian; our signature table
+            // is the canonical big-endian text form, so reverse on copy.
+            for (int b = 0; b < 16; ++b) {
+                info.service_uuid128[b] = src[15 - b];
+            }
+            info.has_service_uuid128 = true;
+        }
+    }
+}
+
+// Publish a BADGE_HIT event for a BLE row with a non-NONE verdict.
+void publishBleBadgeHit(const BLEDeviceInfo& dev, const BadgeVerdict& v) {
+    adversary::EventData ev(adversary::EventType::BADGE_HIT);
+    ev.payload.badgeHit.kind = static_cast<uint8_t>(v.kind);
+    ev.payload.badgeHit.tier = static_cast<uint8_t>(v.tier);
+    ev.payload.badgeHit.target_kind = static_cast<uint8_t>(BadgeTargetKind::BLE);
+    const auto* mac = dev.address.getNative();
+    memcpy(ev.payload.badgeHit.target_mac, mac, 6);
+    strncpy(ev.payload.badgeHit.label, v.label,
+            sizeof(ev.payload.badgeHit.label) - 1);
+    ev.payload.badgeHit.label[sizeof(ev.payload.badgeHit.label) - 1] = '\0';
+    strncpy(ev.payload.badgeHit.reason, v.reason,
+            sizeof(ev.payload.badgeHit.reason) - 1);
+    ev.payload.badgeHit.reason[sizeof(ev.payload.badgeHit.reason) - 1] = '\0';
+    adversary::EventBus::getInstance().queue(ev);  // ISR-safe path
+}
+
+} // namespace
+
 void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
     if (!advertisedDevice) return;
 
@@ -143,17 +194,24 @@ void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
             if (advertisedDevice->haveName()) {
                 dev.name = advertisedDevice->getName();
             }
-            
+
             // Re-check Fast Pair status (may arrive in scan response)
             dev.isFastPair = ble::isFastPair(advertisedDevice);
-            
+
             if (advertisedDevice->haveManufacturerData()) {
                 std::string mData = advertisedDevice->getManufacturerData();
                 if (mData.length() >= 2) {
                     dev.manufacturerId = (uint8_t)mData[0] | ((uint8_t)mData[1] << 8);
                 }
             }
-            
+
+            captureServiceUuids(advertisedDevice, dev);
+            BadgeVerdict v = classifyBleRowForSurveillance(dev);
+            if (v.kind != BadgeKind::NONE && dev.badges.kind == BadgeKind::NONE) {
+                dev.badges = v;
+                publishBleBadgeHit(dev, v);
+            }
+
             found = true;
             break;
         }
@@ -167,13 +225,20 @@ void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
         info.rssi = advertisedDevice->getRSSI();
         info.lastSeen = millis();
         info.isFastPair = ble::isFastPair(advertisedDevice);
-        
+
         info.manufacturerId = 0xFFFF;
         if (advertisedDevice->haveManufacturerData()) {
             std::string mData = advertisedDevice->getManufacturerData();
             if (mData.length() >= 2) {
                 info.manufacturerId = (uint8_t)mData[0] | ((uint8_t)mData[1] << 8);
             }
+        }
+
+        captureServiceUuids(advertisedDevice, info);
+        BadgeVerdict v = classifyBleRowForSurveillance(info);
+        if (v.kind != BadgeKind::NONE) {
+            info.badges = v;
+            publishBleBadgeHit(info, v);
         }
 
         // Limit list size

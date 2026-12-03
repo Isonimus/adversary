@@ -14,6 +14,8 @@
 #include <string>
 #include <functional>
 
+#include "utils/passive_classifier.h"
+
 namespace adversary {
 
 /**
@@ -54,6 +56,7 @@ struct NetworkInfo {
     bool pmfCapable = false;    ///< RSN Capabilities MFPC (bit 7). Advisory; MFPR is the actionable bit.
     bool pmfRequired = false;   ///< RSN Capabilities MFPR (bit 6). Suppresses deauth in autohunt (ADR-0153).
     uint32_t lastSeen;          ///< Timestamp when last seen (millis)
+    BadgeVerdict badges;        ///< Passive-classifier verdict (ADR-0189); default NONE.
     
     /**
      * @brief Get BSSID as formatted string (XX:XX:XX:XX:XX:XX)
