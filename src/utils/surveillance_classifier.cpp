@@ -220,6 +220,12 @@ BadgeVerdict classifyWifiRowForSurveillance(const NetworkInfo& net) {
         return makeVerdict(BadgeTier::CONFIRMED, "surv: flock+",
                            "flock oui + ssid token; src: flock-you");
     }
+    // Promotion (slice-0195): OUI hit + vendor-IE corroboration → CONFIRMED.
+    // Vendor-IE alone does NOT create a verdict (two-signal minimum).
+    if (oui_tier != BadgeTier::NONE && net.surveillance_ie) {
+        return makeVerdict(BadgeTier::CONFIRMED, "surv: flock+",
+                           "flock oui + vendor-ie; src: flock-you");
+    }
     if (oui_tier == BadgeTier::CONFIRMED) {
         return makeVerdict(BadgeTier::CONFIRMED, "surv: flock",
                            "Flock IEEE MA-L B4:1E:52; src: flock-you");

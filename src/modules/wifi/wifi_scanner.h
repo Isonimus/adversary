@@ -56,6 +56,7 @@ struct NetworkInfo {
     bool isHidden;              ///< True if SSID is hidden
     bool pmfCapable = false;    ///< RSN Capabilities MFPC (bit 7). Advisory; MFPR is the actionable bit.
     bool pmfRequired = false;   ///< RSN Capabilities MFPR (bit 6). Suppresses deauth in autohunt (ADR-0153).
+    bool surveillance_ie = false;  ///< Flock vendor-IE sequence seen in beacon/probe-resp (slice-0195).
     uint32_t lastSeen;          ///< Timestamp when last seen (millis)
     BadgeVerdict badges;        ///< Passive-classifier verdict (ADR-0189); default NONE.
     
@@ -221,6 +222,16 @@ public:
                                     const uint8_t bssid[6],
                                     bool pmfCapable,
                                     bool pmfRequired);
+
+    /**
+     * @brief Mark a row's `surveillance_ie` bit by BSSID match (slice-0195).
+     *
+     * Called by the PMF sniff callback when a beacon/probe-response carries
+     * the Flock vendor-IE sequence. Idempotent; silent when no row matches
+     * (BSSID was not in the active scan snapshot).
+     */
+    static bool applySurveillanceIeByBssid(std::vector<NetworkInfo>& list,
+                                           const uint8_t bssid[6]);
     
 #ifdef UNIT_TEST
     /**

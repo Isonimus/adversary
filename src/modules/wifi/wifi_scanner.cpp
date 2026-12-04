@@ -9,6 +9,7 @@
 #include "utils/log.h"
 #include "utils/wifi_utils.h"
 #include "utils/rsn_ie_parser.h"
+#include "utils/flock_vendor_ie_parser.h"
 #include "utils/surveillance_classifier.h"
 #include "utils/rogue_ap_classifier.h"
 
@@ -482,6 +483,17 @@ bool WiFiScanner::applyPmfBitsByBssid(std::vector<NetworkInfo>& list,
     return false;
 }
 
+bool WiFiScanner::applySurveillanceIeByBssid(std::vector<NetworkInfo>& list,
+                                             const uint8_t bssid[6]) {
+    for (auto& net : list) {
+        if (memcmp(net.bssid, bssid, 6) == 0) {
+            net.surveillance_ie = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 #ifndef UNIT_TEST
 
 namespace {
@@ -523,22 +535,31 @@ void IRAM_ATTR pmfSniffRxCallback(void* buf, wifi_promiscuous_pkt_type_t type) {
 
     const uint8_t* bssid = payload + MGMT_BSSID_OFFSET;
 
-    // Walk the tagged parameters. Stop at the first RSN IE: one per beacon.
-    size_t off = MGMT_TAGGED_OFFSET;
-    while (off + 2 <= len) {
-        const uint8_t tag = payload[off];
-        const uint8_t tagLen = payload[off + 1];
-        if (off + 2 + tagLen > len) break;
+    // One walk, two consumers: RSN PMF bits (slice-0154) and Flock vendor-IE
+    // corroboration (slice-0195). Both ride the same promiscuous pass so the
+    // dwell time stays bounded.
+    const uint8_t* tagged = payload + MGMT_TAGGED_OFFSET;
+    const size_t taggedLen = static_cast<size_t>(len) - MGMT_TAGGED_OFFSET;
+
+    size_t off = 0;
+    while (off + 2 <= taggedLen) {
+        const uint8_t tag = tagged[off];
+        const uint8_t tagLen = tagged[off + 1];
+        if (off + 2 + static_cast<size_t>(tagLen) > taggedLen) break;
         if (tag == adversary::utils::RSN_IE_ELEMENT_ID) {
             bool mfpc = false, mfpr = false;
-            if (adversary::utils::parseRsnPmfBits(payload + off,
+            if (adversary::utils::parseRsnPmfBits(tagged + off,
                                                    static_cast<size_t>(2) + tagLen,
                                                    &mfpc, &mfpr)) {
                 WiFiScanner::applyPmfBitsByBssid(*g_pmfSniffList, bssid, mfpc, mfpr);
             }
-            return;
+            break;  // one RSN IE per beacon
         }
         off += static_cast<size_t>(2) + tagLen;
+    }
+
+    if (adversary::utils::scanBeaconForFlockVendorIes(tagged, taggedLen)) {
+        WiFiScanner::applySurveillanceIeByBssid(*g_pmfSniffList, bssid);
     }
 }
 

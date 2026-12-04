@@ -139,6 +139,39 @@ void test_classifyWifi_ssidMatchIsCaseInsensitive() {
     TEST_ASSERT_EQUAL((int)BadgeTier::LIKELY, (int)v.tier);
 }
 
+// slice-0195: vendor-IE corroboration promotes OUI-only matches.
+
+void test_classifyWifi_surveillanceIePromotesPossibleToConfirmed() {
+    NetworkInfo n = makeNet("GenericRouter", kQualcommBssid);
+    n.surveillance_ie = true;
+    BadgeVerdict v = classifyWifiRowForSurveillance(n);
+    TEST_ASSERT_EQUAL((int)BadgeTier::CONFIRMED, (int)v.tier);
+    TEST_ASSERT_EQUAL_STRING("surv: flock+", v.label);
+}
+
+void test_classifyWifi_surveillanceIePromotesLikelyToConfirmed() {
+    NetworkInfo n = makeNet("GenericRouter", kFlockListBssid);
+    n.surveillance_ie = true;
+    BadgeVerdict v = classifyWifiRowForSurveillance(n);
+    TEST_ASSERT_EQUAL((int)BadgeTier::CONFIRMED, (int)v.tier);
+    TEST_ASSERT_EQUAL_STRING("surv: flock+", v.label);
+}
+
+void test_classifyWifi_surveillanceIeAloneDoesNotMatch() {
+    NetworkInfo n = makeNet("MyHomeWiFi", kGenericBssid);
+    n.surveillance_ie = true;
+    BadgeVerdict v = classifyWifiRowForSurveillance(n);
+    TEST_ASSERT_EQUAL((int)BadgeKind::NONE, (int)v.kind);
+    TEST_ASSERT_EQUAL((int)BadgeTier::NONE, (int)v.tier);
+}
+
+void test_classifyWifi_surveillanceIeFalseLeavesTierUnchanged() {
+    NetworkInfo n = makeNet("GenericRouter", kQualcommBssid);
+    // surveillance_ie defaults to false
+    BadgeVerdict v = classifyWifiRowForSurveillance(n);
+    TEST_ASSERT_EQUAL((int)BadgeTier::POSSIBLE, (int)v.tier);
+}
+
 // ============================================================================
 // BLE
 // ============================================================================
@@ -262,6 +295,10 @@ int main(int, char**) {
     RUN_TEST(test_classifyWifi_shotspotterOuiConfirmed);
     RUN_TEST(test_classifyWifi_genericRowIsNone);
     RUN_TEST(test_classifyWifi_ssidMatchIsCaseInsensitive);
+    RUN_TEST(test_classifyWifi_surveillanceIePromotesPossibleToConfirmed);
+    RUN_TEST(test_classifyWifi_surveillanceIePromotesLikelyToConfirmed);
+    RUN_TEST(test_classifyWifi_surveillanceIeAloneDoesNotMatch);
+    RUN_TEST(test_classifyWifi_surveillanceIeFalseLeavesTierUnchanged);
     RUN_TEST(test_classifyBle_flockManufAloneLikely);
     RUN_TEST(test_classifyBle_flockManufPlusGattUuidConfirms);
     RUN_TEST(test_classifyBle_flockGattAloneLikely);
