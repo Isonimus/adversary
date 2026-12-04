@@ -122,6 +122,7 @@ void BLEScanner::clearDevices() {
     bool hadDevices = !m_devices.empty();
     m_devices.clear();
     m_devices.shrink_to_fit(); // CRITICAL: Release memory capacity back to heap
+    bleNameCacheReset(m_nameCache);
     if (hadDevices) {
         LOG_I("BLE", "Results cleared (RAM freed)");
     }
@@ -184,15 +185,28 @@ void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
 
     std::lock_guard<std::mutex> lock(m_mutex);
 
+    uint8_t addrBytes[6];
+    std::memcpy(addrBytes, advertisedDevice->getAddress().getNative(), 6);
+    const uint32_t nowMs = millis();
+    if (advertisedDevice->haveName()) {
+        bleNameCacheInsert(m_nameCache, addrBytes,
+                           advertisedDevice->getName().c_str(), nowMs);
+    }
+
     // Check if device already in list
     bool found = false;
     for (auto& dev : m_devices) {
         if (dev.address == advertisedDevice->getAddress()) {
             // Update existing entry
             dev.rssi = advertisedDevice->getRSSI();
-            dev.lastSeen = millis();
+            dev.lastSeen = nowMs;
             if (advertisedDevice->haveName()) {
                 dev.name = advertisedDevice->getName();
+            } else if (dev.name == BLE_NAME_UNKNOWN) {
+                char cached[32];
+                if (bleNameCacheLookup(m_nameCache, addrBytes, cached, sizeof(cached))) {
+                    dev.name = cached;
+                }
             }
 
             // Re-check Fast Pair status (may arrive in scan response)
@@ -221,9 +235,18 @@ void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
         // Add new device
         BLEDeviceInfo info;
         info.address = advertisedDevice->getAddress();
-        info.name = advertisedDevice->haveName() ? advertisedDevice->getName() : BLE_NAME_UNKNOWN;
+        if (advertisedDevice->haveName()) {
+            info.name = advertisedDevice->getName();
+        } else {
+            char cached[32];
+            if (bleNameCacheLookup(m_nameCache, addrBytes, cached, sizeof(cached))) {
+                info.name = cached;
+            } else {
+                info.name = BLE_NAME_UNKNOWN;
+            }
+        }
         info.rssi = advertisedDevice->getRSSI();
-        info.lastSeen = millis();
+        info.lastSeen = nowMs;
         info.isFastPair = ble::isFastPair(advertisedDevice);
 
         info.manufacturerId = 0xFFFF;

@@ -10,6 +10,7 @@
 #include <vector>
 #include <mutex>
 
+#include "ble_name_cache.h"
 #include "utils/passive_classifier.h"
 
 namespace adversary {
@@ -125,6 +126,11 @@ private:
     mutable std::mutex m_mutex;
     bool m_scanning;
     uint32_t m_scanStartTime;
+
+    // Carries names across NimBLE's forgetful setMaxResults(0) mode, so devices
+    // that advertise their name in a scan-response packet don't stick on
+    // BLE_NAME_UNKNOWN (slice-0192).
+    BleNameCache m_nameCache;
     
     static const size_t MAX_DEVICES = 50;
 };
