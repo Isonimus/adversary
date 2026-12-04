@@ -14,6 +14,7 @@
 #include "core/state_machine.h"
 #include "core/event_bus.h"
 #include "hal/storage/sd_manager.h"
+#include "hal/power/battery_monitor.h"
 #include "ui/theme.h"
 #include "modules/wifi/wifi_scanner.h"
 // main.cpp holds no concrete screen types: the full screen->factory catalogue lives in
@@ -633,7 +634,15 @@ void loop() {
         gps.update();
     }
     
-    // Battery sense not supported on Cardputer
+    // Battery HAL emitter (slice-0194): polls M5.Power.getBatteryLevel() and
+    // publishes BATTERY_LOW/BATTERY_CRITICAL on edge crossings for the
+    // SessionRecorder (ADR-0033). Cardputer returns garbage here per the note
+    // this replaces; M5StickC Plus 2 reports a real level. The monitor no-ops
+    // when the reader returns -1 or when the reading has not crossed a
+    // threshold, so this costs one indirect call every 10 s on both targets.
+    static adversary::BatteryMonitor s_batteryMonitor(
+        []() { return static_cast<int>(M5.Power.getBatteryLevel()); });
+    s_batteryMonitor.update(millis());
     
     // Heartbeat for diagnostic
     static uint32_t lastHeartbeat = 0;

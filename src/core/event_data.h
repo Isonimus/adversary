@@ -185,6 +185,29 @@ struct BadgeHitEventData {
     char     reason[48];
 };
 
+/**
+ * @brief SD-card status transition payload (slice-0194).
+ *
+ * Emitted on SD_READY/SD_ERROR at the SDManager::init() status transitions.
+ * `status` is the terminal SDStatus enum cast to uint8_t; `freeBytes` is
+ * meaningful on SD_READY and 0 on error paths where the card is unreadable.
+ */
+struct SDStatusEventData {
+    uint8_t  status;
+    uint64_t freeBytes;
+};
+
+/**
+ * @brief Battery level crossing payload (slice-0194).
+ *
+ * Emitted by BatteryMonitor at the edge where the reading enters LOW (<=20)
+ * or CRITICAL (<=5). `percent` is the reading at the crossing, not a later
+ * sample, so the SessionRecorder logs the value that triggered the event.
+ */
+struct BatteryEventData {
+    uint8_t percent;
+};
+
 
 /**
  * @brief Event data container with typed payloads
@@ -213,6 +236,8 @@ struct EventData {
         ScreenEventData screen;
         LanHostEventData lanHost;
         BadgeHitEventData badgeHit;
+        SDStatusEventData sdStatus;
+        BatteryEventData battery;
 
         void* custom;  // For extensibility
     } payload;

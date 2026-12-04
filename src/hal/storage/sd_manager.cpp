@@ -8,6 +8,9 @@
 #include "sd_manager.h"
 #include "sd_mount_policy.h"
 #include "config/config.h"
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
 
 #ifndef UNIT_TEST
 #include <FS.h>
@@ -42,6 +45,22 @@ SPIClass sdSPI(FSPI);
 bool g_sdBusBegun = false;
 }  // namespace
 #endif
+
+namespace {
+// Publish SD_READY (on terminal success) or SD_ERROR (on terminal failure)
+// at every SDStatus transition in init(). `freeBytes` is populated on READY
+// via the ready() call-site; error paths pass 0 because the card is unreadable
+// (slice-0194).
+void publishSDTransition(SDStatus status, uint64_t freeBytes) {
+    EventType type = (status == SDStatus::READY)
+                         ? EventType::SD_READY
+                         : EventType::SD_ERROR;
+    EventData event(type);
+    event.payload.sdStatus.status = static_cast<uint8_t>(status);
+    event.payload.sdStatus.freeBytes = freeBytes;
+    EventBus::getInstance().publish(event);
+}
+}  // namespace
 
 const char* sdStatusToString(SDStatus status) {
     switch (status) {
@@ -83,6 +102,7 @@ bool SDManager::init() {
     m_status = SDStatus::NO_CARD;
     m_initialized = false;
     m_noCardVerdict = true;  // never any card here; keep remount() a no-op
+    publishSDTransition(m_status, 0);
     return false;  // Not an error, just no SD available
 #endif
 
@@ -133,6 +153,7 @@ bool SDManager::init() {
             m_status = SDStatus::READY;
             m_initialized = true;
             createDirectoryStructure();
+            publishSDTransition(m_status, getCardInfo().freeBytes);
             return true;
         }
     }
@@ -190,6 +211,7 @@ bool SDManager::init() {
                        "If M5Launcher sees the card, try direct USB flash");
         m_status = SDStatus::NO_CARD;
         m_noCardVerdict = true;  // don't re-run the ladder on shared-bus re-syncs
+        publishSDTransition(m_status, 0);
         return false;
     }
 
@@ -207,6 +229,7 @@ bool SDManager::init() {
     // Create directory structure
     createDirectoryStructure();
 
+    publishSDTransition(m_status, getCardInfo().freeBytes);
     return true;
 }
 
@@ -469,6 +492,7 @@ bool SDManager::init() {
     m_status = SDStatus::READY;
     m_initialized = true;
     m_noCardVerdict = false;
+    publishSDTransition(m_status, 0);
     return true;
 }
 
