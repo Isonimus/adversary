@@ -5,6 +5,9 @@
 
 #include "state_machine.h"
 
+#include "event_bus.h"
+#include "event_data.h"
+
 namespace adversary {
 
 const char* stateToString(AppState state) {
@@ -54,6 +57,13 @@ bool StateMachine::transitionTo(AppState newState) {
     if (m_stateCallback) {
         m_stateCallback(oldState, newState);
     }
+
+    // Report-worthy lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    EventData evt(EventType::STATE_CHANGED);
+    evt.payload.state.oldState = static_cast<int>(oldState);
+    evt.payload.state.newState = static_cast<int>(newState);
+    evt.payload.state.reason = nullptr;
+    EventBus::getInstance().publish(evt);
 
     return true;
 }

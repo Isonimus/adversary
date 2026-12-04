@@ -300,6 +300,21 @@ void WiFiScanner::processResults() {
         rogueApObserve(m_rogueHistory, net.ssid.c_str(), net.bssid);
     }
 
+    // Per-row discovery emit for the raw session log (ADR-0033 / slice-0193).
+    // One event per row in the scan snapshot; m_networks is rebuilt each scan,
+    // so every row is a fresh observation.
+    for (auto& net : m_networks) {
+        adversary::EventData found(adversary::EventType::WIFI_NETWORK_FOUND);
+        strncpy(found.payload.network.ssid, net.ssid.c_str(),
+                sizeof(found.payload.network.ssid) - 1);
+        found.payload.network.ssid[sizeof(found.payload.network.ssid) - 1] = '\0';
+        memcpy(found.payload.network.bssid, net.bssid, 6);
+        found.payload.network.rssi = net.rssi;
+        found.payload.network.channel = net.channel;
+        found.payload.network.security = static_cast<uint8_t>(net.security);
+        adversary::EventBus::getInstance().publish(found);
+    }
+
     // Passive-classifier pass (ADR-0189, slice-0190 + slice-0191). Pure
     // reads over the just-assembled rows. Each non-NONE verdict is embedded
     // on the row and publishes one BADGE_HIT so subscribers (details screen,

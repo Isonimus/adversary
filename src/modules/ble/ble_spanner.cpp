@@ -76,6 +76,16 @@ void BLESpanner::start(const BleSpamConfig& config) {
     m_lastUpdate = millis();
     m_active = true;
 
+    // BLE-attack lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        EventData spanEvt(EventType::BLE_ATTACK_STARTED);
+        spanEvt.payload.attack.attackType = static_cast<uint8_t>(config.provider);
+        spanEvt.payload.attack.oldState = 0;
+        spanEvt.payload.attack.newState = 1;
+        spanEvt.payload.attack.packetCount = 0;
+        EventBus::getInstance().publish(spanEvt);
+    }
+
     // Fresh start: clear the reconnect-storm state so a prior session's churn never carries over
     // and advertising is allowed again (ADR-0134).
     m_churnGuard.reset();
@@ -309,8 +319,19 @@ void BLESpanner::start(const BleSpamConfig& config) {
 // stop() is much simpler now
 void BLESpanner::stop() {
     if (!m_active) return;
-    
+
     m_active = false;
+
+    // BLE-attack lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        EventData spanEvt(EventType::BLE_ATTACK_STOPPED);
+        spanEvt.payload.attack.attackType = static_cast<uint8_t>(m_config.provider);
+        spanEvt.payload.attack.oldState = 1;
+        spanEvt.payload.attack.newState = 0;
+        spanEvt.payload.attack.packetCount = m_packetCount;
+        EventBus::getInstance().publish(spanEvt);
+    }
+
     LOG_I("BLE", "Stopping background task...");
     
     // Wait for task to signal it's exiting
@@ -564,6 +585,12 @@ void BLESpanner::onConnect(NimBLEServer* pServer) {
 void BLESpanner::onDisconnect(NimBLEServer* pServer) {
     if (m_connectedCount > 0) m_connectedCount = m_connectedCount - 1;
     LOG_I("BLE", "Device disconnected");
+
+    // Paired downward edge (slice-0193): symmetrical to the onConnect publish.
+    {
+        EventData event(EventType::BLE_DISCONNECTED);
+        EventBus::getInstance().publish(event);
+    }
 
     // Loop-breaker (ADR-0134): a HID link that drops before it ever encrypted is a failed-auth
     // reconnect, the signature of a host retrying a stale bond. Count the churn; once it storms,

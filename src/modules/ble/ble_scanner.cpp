@@ -264,6 +264,20 @@ void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
             publishBleBadgeHit(info, v);
         }
 
+        // Per-device discovery emit for the raw session log (ADR-0033 / slice-0193).
+        // Fires once per newly-seen address this session (the `!found` branch), not on
+        // every re-sight; m_devices already de-duplicates by address.
+        {
+            adversary::EventData found(adversary::EventType::BLE_DEVICE_FOUND);
+            strncpy(found.payload.ble.name, info.name.c_str(),
+                    sizeof(found.payload.ble.name) - 1);
+            found.payload.ble.name[sizeof(found.payload.ble.name) - 1] = '\0';
+            memcpy(found.payload.ble.address, addrBytes, 6);
+            found.payload.ble.rssi = static_cast<int8_t>(info.rssi);
+            found.payload.ble.addressType = 0;
+            adversary::EventBus::getInstance().queue(found);  // ISR-safe
+        }
+
         // Limit list size
         if (m_devices.size() < MAX_DEVICES) {
             m_devices.push_back(info);

@@ -155,6 +155,16 @@ bool KarmaAP::startActive(const ap::CaptivePortalConfig& portalConfig) {
     
     IPAddress apIP = WiFi.softAPIP();
     LOG_I("KARMA", "AP started! IP: %s", apIP.toString().c_str());
+
+    // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        adversary::EventData apEvt(adversary::EventType::AP_STARTED);
+        strncpy(apEvt.payload.network.ssid, currentSSID_,
+                sizeof(apEvt.payload.network.ssid) - 1);
+        apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
+        apEvt.payload.network.channel = channel;
+        adversary::EventBus::getInstance().publish(apEvt);
+    }
     
     // Start Arduino captive portal (DNS + HTTP) if enabled
     if (portalConfig_.enableCaptivePortal) {
@@ -232,6 +242,17 @@ void KarmaAP::stop() {
     probes_.shrink_to_fit();
 
     state_ = KarmaState::IDLE;
+
+#ifndef UNIT_TEST
+    // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        adversary::EventData apEvt(adversary::EventType::AP_STOPPED);
+        strncpy(apEvt.payload.network.ssid, currentSSID_,
+                sizeof(apEvt.payload.network.ssid) - 1);
+        apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
+        adversary::EventBus::getInstance().publish(apEvt);
+    }
+#endif
 }
 
 void KarmaAP::update() {
@@ -275,6 +296,11 @@ void KarmaAP::update() {
         if (stats_.clientsConnected > lastClientCount) {
             // Publish EventBus event for semantic notification
             adversary::EventData event(adversary::EventType::CLIENT_CONNECTED);
+            strncpy(event.payload.network.ssid, currentSSID_, 32);
+            adversary::EventBus::getInstance().publish(event);
+        } else if (stats_.clientsConnected < lastClientCount) {
+            // Paired downward edge (slice-0193): close the join interval.
+            adversary::EventData event(adversary::EventType::CLIENT_DISCONNECTED);
             strncpy(event.payload.network.ssid, currentSSID_, 32);
             adversary::EventBus::getInstance().publish(event);
         }

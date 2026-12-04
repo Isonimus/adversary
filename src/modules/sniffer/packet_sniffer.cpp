@@ -256,7 +256,16 @@ bool PacketSniffer::start(PacketCallback callback) {
 
     m_state = SnifferState::RUNNING;
     m_lastHopTime = millis();
-    
+
+    // Sniffer lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        EventData sniffEvt(EventType::SNIFFER_STARTED);
+        sniffEvt.payload.packet.count = 0;
+        sniffEvt.payload.packet.rate = 0;
+        sniffEvt.payload.packet.type = static_cast<uint8_t>(m_filter.targetChannel);
+        EventBus::getInstance().publish(sniffEvt);
+    }
+
     LOG_I("SNIFFER", "Started on channel %d", m_stats.currentChannel);
     return true;
 }
@@ -276,6 +285,15 @@ void PacketSniffer::stop() {
     // screen's teardown) may WIFI_OFF the driver while we are stopped, so a
     // cached "initialised" flag can no longer be trusted. See slices/0040.
     m_initialized = false;
+
+    // Sniffer lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        EventData sniffEvt(EventType::SNIFFER_STOPPED);
+        sniffEvt.payload.packet.count = m_stats.totalPackets;
+        sniffEvt.payload.packet.rate = 0;
+        sniffEvt.payload.packet.type = 0;
+        EventBus::getInstance().publish(sniffEvt);
+    }
 
     LOG_I("SNIFFER", "Stopped. Captured %lu packets", m_stats.totalPackets);
 }

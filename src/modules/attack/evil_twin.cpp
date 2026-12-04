@@ -143,6 +143,17 @@ bool EvilTwin::start() {
     IPAddress apIP = WiFi.softAPIP();
     LOG_I("EVILTWIN", "AP started! IP: %s", apIP.toString().c_str());
 
+    // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        adversary::EventData apEvt(adversary::EventType::AP_STARTED);
+        strncpy(apEvt.payload.network.ssid, targetSSID_,
+                sizeof(apEvt.payload.network.ssid) - 1);
+        apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
+        if (hasTargetBSSID_) memcpy(apEvt.payload.network.bssid, targetBSSID_, 6);
+        apEvt.payload.network.channel = targetChannel_;
+        adversary::EventBus::getInstance().publish(apEvt);
+    }
+
     // Wait for AP to fully initialize before starting DNS (like Bruce does)
     // The WiFi stack needs time to be ready for DNS binding
     LOG_D("EVILTWIN", "Waiting for AP to stabilize...");
@@ -214,6 +225,19 @@ void EvilTwin::stop() {
 #endif
     
     state_ = EvilTwinState::IDLE;
+
+#ifndef UNIT_TEST
+    // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        adversary::EventData apEvt(adversary::EventType::AP_STOPPED);
+        strncpy(apEvt.payload.network.ssid, targetSSID_,
+                sizeof(apEvt.payload.network.ssid) - 1);
+        apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
+        if (hasTargetBSSID_) memcpy(apEvt.payload.network.bssid, targetBSSID_, 6);
+        apEvt.payload.network.channel = targetChannel_;
+        adversary::EventBus::getInstance().publish(apEvt);
+    }
+#endif
 }
 
 void EvilTwin::update() {
@@ -234,9 +258,17 @@ void EvilTwin::update() {
     static uint8_t lastClientCount = 0;
     if (stats_.clientsConnected > lastClientCount) {
         stats_.totalConnections += (stats_.clientsConnected - lastClientCount);
-        
+
         // Publish EventBus event for semantic notification
         adversary::EventData event(adversary::EventType::CLIENT_CONNECTED);
+        strncpy(event.payload.network.ssid, targetSSID_, 32);
+        adversary::EventBus::getInstance().publish(event);
+    } else if (stats_.clientsConnected < lastClientCount) {
+        // Paired downward edge (slice-0193): close the "client joined T1..T2"
+        // interval the CLIENT_CONNECTED emit opens. Edge-only, no MAC: the AP
+        // layer does not surface which station leaked; the session log will
+        // match on SSID + nearest connect event.
+        adversary::EventData event(adversary::EventType::CLIENT_DISCONNECTED);
         strncpy(event.payload.network.ssid, targetSSID_, 32);
         adversary::EventBus::getInstance().publish(event);
     }

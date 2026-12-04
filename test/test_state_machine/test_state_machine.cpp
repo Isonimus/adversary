@@ -5,6 +5,8 @@
 
 #include <unity.h>
 #include "core/state_machine.h"
+#include "core/event_bus.h"
+#include "core/event_data.h"
 
 using namespace adversary;
 
@@ -313,6 +315,56 @@ void test_reset_returnsToBootState() {
 }
 
 // ===========================================
+// EventBus emission tests (slice-0193)
+// ===========================================
+
+namespace {
+struct StateChangeCapture {
+    int count = 0;
+    int lastOld = -1;
+    int lastNew = -1;
+};
+}
+
+void test_transition_emitsStateChanged() {
+    StateMachine& sm = StateMachine::getInstance();
+    StateChangeCapture cap;
+
+    auto handlerId = EventBus::getInstance().subscribe(
+        EventType::STATE_CHANGED,
+        [&cap](const EventData& evt) {
+            cap.count++;
+            cap.lastOld = evt.payload.state.oldState;
+            cap.lastNew = evt.payload.state.newState;
+        });
+
+    bool ok = sm.transitionTo(AppState::SPLASH);
+
+    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_EQUAL_INT(1, cap.count);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(AppState::BOOT), cap.lastOld);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(AppState::SPLASH), cap.lastNew);
+
+    EventBus::getInstance().unsubscribe(handlerId);
+}
+
+void test_invalidTransition_doesNotEmitStateChanged() {
+    StateMachine& sm = StateMachine::getInstance();
+    StateChangeCapture cap;
+
+    auto handlerId = EventBus::getInstance().subscribe(
+        EventType::STATE_CHANGED,
+        [&cap](const EventData&) { cap.count++; });
+
+    bool ok = sm.transitionTo(AppState::IDLE);
+
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_EQUAL_INT(0, cap.count);
+
+    EventBus::getInstance().unsubscribe(handlerId);
+}
+
+// ===========================================
 // Test Runner
 // ===========================================
 
@@ -359,6 +411,10 @@ int main(int argc, char **argv) {
     
     // Reset tests
     RUN_TEST(test_reset_returnsToBootState);
-    
+
+    // EventBus emission tests (slice-0193)
+    RUN_TEST(test_transition_emitsStateChanged);
+    RUN_TEST(test_invalidTransition_doesNotEmitStateChanged);
+
     return UNITY_END();
 }

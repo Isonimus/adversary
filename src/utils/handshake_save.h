@@ -29,6 +29,8 @@
 #include "filename_utils.h"
 #include "hc22000_format.h"
 #include "utils/log.h"
+#include "core/event_bus.h"
+#include "core/event_data.h"
 
 #ifdef ESP32
 #include "../ui/components/toast_manager.h"
@@ -322,7 +324,24 @@ inline SaveResult saveHandshakeToPcap(HandshakeCapture& capture,
     strncpy(result.filename, filename, sizeof(result.filename) - 1);
     snprintf(result.message, sizeof(result.message), "Saved: %s", hs.ssid);
     result.success = true;
-    
+
+    // Report-worthy save marker for the raw session log (ADR-0033 / slice-0193).
+    // Fires AFTER the SD write + manifest commit succeeded, so a subscriber can
+    // trust the artifact exists.
+    {
+        EventData savedEvt(EventType::HANDSHAKE_SAVED);
+        strncpy(savedEvt.payload.handshake.filename, filename,
+                sizeof(savedEvt.payload.handshake.filename) - 1);
+        savedEvt.payload.handshake.filename[sizeof(savedEvt.payload.handshake.filename) - 1] = '\0';
+        strncpy(savedEvt.payload.handshake.ssid, hs.ssid,
+                sizeof(savedEvt.payload.handshake.ssid) - 1);
+        savedEvt.payload.handshake.ssid[sizeof(savedEvt.payload.handshake.ssid) - 1] = '\0';
+        memcpy(savedEvt.payload.handshake.bssid, hs.apBssid, 6);
+        savedEvt.payload.handshake.channel = hs.channel;
+        savedEvt.payload.handshake.type = 0;  // 4WAY
+        EventBus::getInstance().publish(savedEvt);
+    }
+
     // Show success toast
 #ifdef ESP32
     if (showToast) {
@@ -432,6 +451,21 @@ inline SaveResult savePMKIDToFile(const CapturedPMKID& pmkid, bool showToast = t
     strncpy(result.filename, filename, sizeof(result.filename) - 1);
     snprintf(result.message, sizeof(result.message), "PMKID: %s", pmkid.ssid);
     result.success = true;
+
+    // Report-worthy save marker for the raw session log (ADR-0033 / slice-0193).
+    {
+        EventData savedEvt(EventType::HANDSHAKE_SAVED);
+        strncpy(savedEvt.payload.handshake.filename, filename,
+                sizeof(savedEvt.payload.handshake.filename) - 1);
+        savedEvt.payload.handshake.filename[sizeof(savedEvt.payload.handshake.filename) - 1] = '\0';
+        strncpy(savedEvt.payload.handshake.ssid, pmkid.ssid,
+                sizeof(savedEvt.payload.handshake.ssid) - 1);
+        savedEvt.payload.handshake.ssid[sizeof(savedEvt.payload.handshake.ssid) - 1] = '\0';
+        memcpy(savedEvt.payload.handshake.bssid, pmkid.bssid, 6);
+        savedEvt.payload.handshake.channel = pmkid.channel;
+        savedEvt.payload.handshake.type = 1;  // PMKID
+        EventBus::getInstance().publish(savedEvt);
+    }
     
     if (showToast) {
         char toastMsg[48];
