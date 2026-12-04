@@ -208,6 +208,30 @@ struct BatteryEventData {
     uint8_t percent;
 };
 
+/**
+ * @brief Wardriving row-logged payload (slice-0196).
+ *
+ * Emitted once per unique entry when WardrivingManager appends its WiGLE
+ * row to the session CSV. Carries the whole report line: identity (ssid
+ * + bssid), radio (channel, rssi), security byte, observation type, GPS
+ * fix at first sighting, and wall-clock `firstSeenEpoch` reconstructed
+ * from device uptime (0 when TimeManager is unset).
+ */
+struct WardrivingLogEventData {
+    char     ssid[33];
+    uint8_t  bssid[6];
+    int8_t   rssi;
+    uint8_t  channel;        // WiFi channel (1..14); 0 for BLE
+    uint8_t  security;       // raw encryptionType byte; unused for BLE
+    uint8_t  obsType;        // ObservationType cast (0=WIFI, 1=BLE)
+    double   latitude;
+    double   longitude;
+    float    altitude;
+    uint8_t  satellites;
+    bool     hasGPS;
+    uint32_t firstSeenEpoch; // seconds since epoch; 0 if wall-clock unset
+};
+
 
 /**
  * @brief Event data container with typed payloads
@@ -238,6 +262,7 @@ struct EventData {
         BadgeHitEventData badgeHit;
         SDStatusEventData sdStatus;
         BatteryEventData battery;
+        WardrivingLogEventData wardrivingLog;
 
         void* custom;  // For extensibility
     } payload;

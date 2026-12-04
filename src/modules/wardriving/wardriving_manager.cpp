@@ -17,6 +17,8 @@
 #include "../system/time_manager.h"
 
 #include "utils/log.h"
+#include "utils/wardriving_log_payload.h"
+#include "core/event_bus.h"
 
 namespace adversary {
 namespace wardriving {
@@ -596,11 +598,23 @@ bool WardrivingManager::writeNetworkToCSV(const NetworkEntry& entry) {
     
     // Real wall-clock FirstSeen is reconstructed inside formatWigleRow from these live
     // clock values; the formatter itself stays pure so the row is unit-testable.
+    const uint32_t currentMillis = millis();
+    const time_t currentEpoch = TimeManager::getInstance().now();
+
     char row[160];
-    formatWigleRow(entry, millis(), TimeManager::getInstance().now(), row, sizeof(row));
+    formatWigleRow(entry, currentMillis, currentEpoch, row, sizeof(row));
     file.print(row);
 
     file.close();
+
+    // Publish WARDRIVING_NETWORK_LOGGED (slice-0196): SessionRecorder gate.
+    // Emit only after the row was appended, so a silently-failed write does
+    // not surface as a logged event.
+    EventData evt(EventType::WARDRIVING_NETWORK_LOGGED);
+    evt.payload.wardrivingLog = adversary::utils::makeWardrivingLogPayload(
+        entry, currentMillis, currentEpoch);
+    EventBus::getInstance().publish(evt);
+
     return true;
 }
 
