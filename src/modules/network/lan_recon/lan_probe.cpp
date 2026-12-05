@@ -595,8 +595,12 @@ SsdpFollowupDecision decideSsdpHttpFollowup(const char* url,
 
 bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
                            char* out_name, size_t out_name_len) {
+    // Contract (slice-0203, release-blocker A5): out_name is untouched on
+    // failure. A caller that harvested a prior name (mDNS instance,
+    // typically) into the same buffer keeps it when the XML body has no
+    // `<friendlyName>`, so an SSDP responder that serves empty or malformed
+    // XML cannot strip the display name.
     if (!out_name || out_name_len == 0) return false;
-    out_name[0] = '\0';
     if (!xml || xml_len == 0) return false;
 
     // Case-insensitive search for `<friendlyName` (element start, no closing >

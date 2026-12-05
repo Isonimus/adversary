@@ -97,8 +97,10 @@ bool parseSsdpLocation(const char* resp, size_t resp_len,
  * element from a UPnP device-description XML document into `out_name`,
  * trimmed of leading/trailing whitespace. Case-insensitive match on the
  * element name. Returns true when the element was found and copied; false
- * when it was absent or the document was malformed. `out_name` is always
- * nul-terminated on return.
+ * when it was absent or the document was malformed. On success `out_name`
+ * is nul-terminated; on failure `out_name` is left untouched so a prior
+ * harvested name (mDNS, typically) survives an SSDP XML miss
+ * (slice-0203 / release-blocker A5).
  */
 bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
                            char* out_name, size_t out_name_len);

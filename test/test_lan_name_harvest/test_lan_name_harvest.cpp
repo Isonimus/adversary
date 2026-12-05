@@ -104,10 +104,47 @@ void test_parse_upnp_friendly_name_case_insensitive_tag() {
 void test_parse_upnp_friendly_name_absent_returns_false() {
     static const char kXml[] =
         "<root><device><manufacturer>Acme</manufacturer></device></root>";
-    char name[32];
+    char name[32] = "";
     TEST_ASSERT_FALSE(parseUpnpFriendlyName(kXml, sizeof(kXml) - 1,
                                             name, sizeof(name)));
+    // Empty-prior case: still empty after false.
     TEST_ASSERT_EQUAL_CHAR('\0', name[0]);
+}
+
+void test_parse_upnp_friendly_name_absent_preserves_prior_name() {
+    // slice-0203 / release-blocker A5: parser must not clobber a prior
+    // mDNS-harvested name on an SSDP XML with no <friendlyName>.
+    static const char kXml[] =
+        "<root><device><manufacturer>Acme</manufacturer></device></root>";
+    char name[32];
+    strncpy(name, "Living Room Apple TV", sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    TEST_ASSERT_FALSE(parseUpnpFriendlyName(kXml, sizeof(kXml) - 1,
+                                            name, sizeof(name)));
+    TEST_ASSERT_EQUAL_STRING("Living Room Apple TV", name);
+}
+
+void test_parse_upnp_friendly_name_malformed_preserves_prior_name() {
+    // Open tag with no close. Parser must still preserve the prior name.
+    static const char kXml[] = "<friendlyName>Oops no end tag";
+    char name[32];
+    strncpy(name, "Living Room Apple TV", sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    TEST_ASSERT_FALSE(parseUpnpFriendlyName(kXml, sizeof(kXml) - 1,
+                                            name, sizeof(name)));
+    TEST_ASSERT_EQUAL_STRING("Living Room Apple TV", name);
+}
+
+void test_parse_upnp_friendly_name_success_overwrites_prior_name() {
+    // The precedence rule (SSDP wins over mDNS) must still hold on success.
+    static const char kXml[] =
+        "<root><device><friendlyName>LG Smart TV</friendlyName></device></root>";
+    char name[32];
+    strncpy(name, "Living Room Apple TV", sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    TEST_ASSERT_TRUE(parseUpnpFriendlyName(kXml, sizeof(kXml) - 1,
+                                           name, sizeof(name)));
+    TEST_ASSERT_EQUAL_STRING("LG Smart TV", name);
 }
 
 void test_parse_upnp_friendly_name_truncates_to_buffer() {
@@ -198,6 +235,9 @@ int main(int, char**) {
     RUN_TEST(test_parse_upnp_friendly_name_absent_returns_false);
     RUN_TEST(test_parse_upnp_friendly_name_truncates_to_buffer);
     RUN_TEST(test_parse_upnp_friendly_name_malformed_returns_false);
+    RUN_TEST(test_parse_upnp_friendly_name_absent_preserves_prior_name);
+    RUN_TEST(test_parse_upnp_friendly_name_malformed_preserves_prior_name);
+    RUN_TEST(test_parse_upnp_friendly_name_success_overwrites_prior_name);
     RUN_TEST(test_parse_http_url_basic);
     RUN_TEST(test_parse_http_url_default_port_80);
     RUN_TEST(test_parse_http_url_no_path_defaults_to_slash);
