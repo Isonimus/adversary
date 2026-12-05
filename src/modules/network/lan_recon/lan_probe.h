@@ -175,6 +175,22 @@ SsdpFollowupDecision decideSsdpHttpFollowup(const char* url,
 bool parseHttpBanner(const char* resp, size_t resp_len, char* out, size_t out_len);
 
 /**
+ * Sanitize a peer-supplied display string. Drops bytes outside
+ * `[0x20, 0x7e]`. When `decode_xml_entities` is true, decodes the five
+ * XML predefined entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`)
+ * and numeric character references (`&#NN;`, `&#xHH;`) that resolve
+ * inside `[0x20, 0x7e]`; non-printable numeric references stay as the
+ * literal `&#NN;` form so a hostile XML cannot inject control bytes via
+ * an entity. Trims leading and trailing ASCII whitespace. Writes a
+ * nul-terminated string into `out`. Returns the number of bytes written
+ * (not counting nul); 0 when nothing survived sanitization.
+ * slice-0204 / release-blocker A7.
+ */
+size_t sanitizeDisplayText(const char* src, size_t src_len,
+                           char* out, size_t out_len,
+                           bool decode_xml_entities);
+
+/**
  * Decide whether `probeHostAt`'s commit block should overwrite `host.name`.
  * First-wins across probes: the first probe to yield a non-empty name sticks.
  * Combined with the intra-probe SSDP > mDNS > NBNS harvest ordering, this

@@ -48,6 +48,113 @@ void copyTrimmed(const char* src, size_t src_len, char* out, size_t out_len) {
 
 } // namespace
 
+namespace {
+
+// slice-0204: parse one XML entity starting at src[pos] (which is '&').
+// On success, writes the decoded ASCII byte to *out_byte, sets *consumed
+// to the number of src bytes the entity occupied (including the ';'),
+// and returns true. On any failure (unknown name, missing ';', numeric
+// reference outside printable ASCII) returns false and does not touch
+// out_byte/consumed.
+bool decodeOneXmlEntity(const char* src, size_t src_len, size_t pos,
+                        char* out_byte, size_t* consumed) {
+    if (pos >= src_len || src[pos] != '&') return false;
+    // Named entities.
+    struct Named { const char* text; size_t len; char value; };
+    static constexpr Named kNamed[] = {
+        { "&amp;",  5, '&' },
+        { "&lt;",   4, '<' },
+        { "&gt;",   4, '>' },
+        { "&quot;", 6, '"' },
+        { "&apos;", 6, '\'' },
+    };
+    for (const Named& n : kNamed) {
+        if (pos + n.len <= src_len &&
+            memcmp(src + pos, n.text, n.len) == 0) {
+            *out_byte = n.value;
+            *consumed = n.len;
+            return true;
+        }
+    }
+    // Numeric reference `&#...;` or `&#x...;`.
+    if (pos + 3 >= src_len || src[pos + 1] != '#') return false;
+    size_t i = pos + 2;
+    bool hex = false;
+    if (i < src_len && (src[i] == 'x' || src[i] == 'X')) {
+        hex = true;
+        ++i;
+    }
+    unsigned value = 0;
+    size_t digits = 0;
+    while (i < src_len && src[i] != ';') {
+        char c = src[i];
+        unsigned d = 0;
+        if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+        else if (hex && c >= 'a' && c <= 'f') d = static_cast<unsigned>(c - 'a' + 10);
+        else if (hex && c >= 'A' && c <= 'F') d = static_cast<unsigned>(c - 'A' + 10);
+        else return false;
+        value = (hex ? (value * 16) : (value * 10)) + d;
+        if (value > 0xffu) return false;  // fits in a byte at most
+        ++i;
+        ++digits;
+    }
+    if (digits == 0 || i >= src_len || src[i] != ';') return false;
+    if (value < 0x20 || value > 0x7e) return false;  // printable ASCII only
+    *out_byte = static_cast<char>(value);
+    *consumed = (i + 1) - pos;  // include the terminating ';'
+    return true;
+}
+
+} // namespace
+
+size_t sanitizeDisplayText(const char* src, size_t src_len,
+                           char* out, size_t out_len,
+                           bool decode_xml_entities) {
+    if (!out || out_len == 0) return 0;
+    out[0] = '\0';
+    if (!src || src_len == 0) return 0;
+
+    // Skip leading whitespace (ASCII only).
+    size_t s = 0;
+    while (s < src_len) {
+        char c = src[s];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++s;
+        else break;
+    }
+
+    size_t written = 0;
+    for (size_t i = s; i < src_len && written + 1 < out_len; ) {
+        char c = src[i];
+        if (decode_xml_entities && c == '&') {
+            char decoded = 0;
+            size_t consumed = 0;
+            if (decodeOneXmlEntity(src, src_len, i, &decoded, &consumed)) {
+                out[written++] = decoded;
+                i += consumed;
+                continue;
+            }
+            // Fall through: keep '&' literal (it is printable).
+        }
+        // Drop bytes outside [0x20, 0x7e]. Signed char may be negative on
+        // high bytes; compare via unsigned to catch 0x80..0xff.
+        const uint8_t u = static_cast<uint8_t>(c);
+        if (u < 0x20 || u > 0x7e) {
+            ++i;
+            continue;
+        }
+        out[written++] = c;
+        ++i;
+    }
+    // Trim trailing ASCII whitespace from the copied range.
+    while (written > 0) {
+        char c = out[written - 1];
+        if (c == ' ' || c == '\t') --written;
+        else break;
+    }
+    out[written] = '\0';
+    return written;
+}
+
 bool parseHttpBanner(const char* resp, size_t resp_len, char* out, size_t out_len) {
     if (!out || out_len == 0) return false;
     out[0] = '\0';
@@ -71,7 +178,8 @@ bool parseHttpBanner(const char* resp, size_t resp_len, char* out, size_t out_le
         while (i < resp_len && resp[i] != '\n') ++i;
         size_t line_len = i - line_start;
         if (ciStartsWith(resp + line_start, line_len, "Server:")) {
-            copyTrimmed(resp + line_start + 7, line_len - 7, out, out_len);
+            sanitizeDisplayText(resp + line_start + 7, line_len - 7,
+                                out, out_len, /*decode_xml_entities=*/false);
             if (out[0] != '\0') return true;
         }
         if (i < resp_len) ++i;  // skip the '\n'
@@ -87,7 +195,8 @@ bool parseHttpBanner(const char* resp, size_t resp_len, char* out, size_t out_le
                 ++title_end;
             }
             if (title_end + 7 >= resp_len) return false;
-            copyTrimmed(resp + title_start, title_end - title_start, out, out_len);
+            sanitizeDisplayText(resp + title_start, title_end - title_start,
+                                out, out_len, /*decode_xml_entities=*/true);
             return out[0] != '\0';
         }
     }
@@ -625,26 +734,21 @@ bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
             ++text_end;
         }
         if (text_end + 1 >= xml_len) return false;
-        // Trim leading + trailing whitespace including CR/LF (the UPnP body is
-        // XML, not HTTP headers, so newlines are inter-element padding to drop,
-        // not line terminators).
-        size_t s = text_start;
-        while (s < text_end) {
-            char c = xml[s];
-            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
-            ++s;
-        }
-        size_t e = text_end;
-        while (e > s) {
-            char c = xml[e - 1];
-            if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
-            --e;
-        }
-        size_t n = e - s;
+        // Sanitize into a scratch buffer so slice-0203's "out_name untouched
+        // on failure" contract holds: write out_name only on a non-empty
+        // sanitize result. sanitizeDisplayText handles whitespace trimming,
+        // control-byte and 8-bit filtering, and XML entity decoding
+        // (slice-0204 / release-blocker A7).
+        char scratch[64];
+        const size_t n = sanitizeDisplayText(xml + text_start,
+                                             text_end - text_start,
+                                             scratch, sizeof(scratch),
+                                             /*decode_xml_entities=*/true);
         if (n == 0) return false;
-        if (n > out_name_len - 1) n = out_name_len - 1;
-        memcpy(out_name, xml + s, n);
-        out_name[n] = '\0';
+        size_t copy = n;
+        if (copy > out_name_len - 1) copy = out_name_len - 1;
+        memcpy(out_name, scratch, copy);
+        out_name[copy] = '\0';
         return true;
     }
     return false;

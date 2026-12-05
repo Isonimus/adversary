@@ -135,6 +135,17 @@ void test_parse_upnp_friendly_name_malformed_preserves_prior_name() {
     TEST_ASSERT_EQUAL_STRING("Living Room Apple TV", name);
 }
 
+void test_parse_upnp_friendly_name_decodes_entities(void) {
+    // slice-0204 / A7: XML entities decoded; control-byte numeric refs
+    // (&#27;) stay literal.
+    static const char kXml[] =
+        "<friendlyName>AT&amp;T &#x3C;Pwned&#x3E;&#27;</friendlyName>";
+    char name[32] = "";
+    TEST_ASSERT_TRUE(parseUpnpFriendlyName(kXml, sizeof(kXml) - 1,
+                                           name, sizeof(name)));
+    TEST_ASSERT_EQUAL_STRING("AT&T <Pwned>&#27;", name);
+}
+
 void test_parse_upnp_friendly_name_success_overwrites_prior_name() {
     // The precedence rule (SSDP wins over mDNS) must still hold on success.
     static const char kXml[] =
@@ -238,6 +249,7 @@ int main(int, char**) {
     RUN_TEST(test_parse_upnp_friendly_name_absent_preserves_prior_name);
     RUN_TEST(test_parse_upnp_friendly_name_malformed_preserves_prior_name);
     RUN_TEST(test_parse_upnp_friendly_name_success_overwrites_prior_name);
+    RUN_TEST(test_parse_upnp_friendly_name_decodes_entities);
     RUN_TEST(test_parse_http_url_basic);
     RUN_TEST(test_parse_http_url_default_port_80);
     RUN_TEST(test_parse_http_url_no_path_defaults_to_slash);
