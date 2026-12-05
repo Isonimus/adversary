@@ -695,6 +695,15 @@ bool parseMdnsInstanceName(const uint8_t* dgram, size_t n,
         cursor += 4;  // QTYPE + QCLASS
     }
 
+    // Fall back to the service type if no instance name is found: the
+    // `_services._dns-sd._udp.local` meta-query answers with service-type PTRs
+    // only (RFC 6763 §9), so a real reply has every target starting with `_`
+    // (e.g. `_googlecast`, `_spotify-connect`). Strip the leading `_` and use
+    // it as the display name so the row reads "googlecast" rather than empty.
+    // A concrete instance hostname needs a per-service-type follow-up query
+    // (deferred to v0.14.0; see LEDGER).
+    char fallback_type[sizeof("") + 63] = {0};
+
     for (size_t i = 0; i < total_rrs; ++i) {
         size_t next = 0;
         if (!walkDnsName(dgram, n, cursor, &next, nullptr, 0)) return false;
@@ -708,19 +717,40 @@ bool parseMdnsInstanceName(const uint8_t* dgram, size_t n,
             char label[64];
             size_t dummy = 0;
             if (walkDnsName(dgram, n, rdata_off, &dummy, label, sizeof(label)) &&
-                label[0] != '\0' && label[0] != '_') {
-                size_t written = 0;
-                for (size_t j = 0; label[j] != '\0' && written < out_len - 1; ++j) {
-                    uint8_t b = static_cast<uint8_t>(label[j]);
-                    if (b >= 0x20 && b < 0x7f) {
-                        out[written++] = static_cast<char>(b);
+                label[0] != '\0') {
+                const bool is_service_type = (label[0] == '_');
+                const char* src = is_service_type ? &label[1] : label;
+                if (!is_service_type) {
+                    size_t written = 0;
+                    for (size_t j = 0; src[j] != '\0' && written < out_len - 1; ++j) {
+                        uint8_t b = static_cast<uint8_t>(src[j]);
+                        if (b >= 0x20 && b < 0x7f) {
+                            out[written++] = static_cast<char>(b);
+                        }
                     }
+                    out[written] = '\0';
+                    if (written > 0) return true;
+                } else if (fallback_type[0] == '\0') {
+                    size_t written = 0;
+                    for (size_t j = 0; src[j] != '\0' && written < sizeof(fallback_type) - 1; ++j) {
+                        uint8_t b = static_cast<uint8_t>(src[j]);
+                        if (b >= 0x20 && b < 0x7f) {
+                            fallback_type[written++] = static_cast<char>(b);
+                        }
+                    }
+                    fallback_type[written] = '\0';
                 }
-                out[written] = '\0';
-                if (written > 0) return true;
             }
         }
         cursor = rdata_off + rdlen;
+    }
+    if (fallback_type[0] != '\0') {
+        size_t written = 0;
+        for (size_t j = 0; fallback_type[j] != '\0' && written < out_len - 1; ++j) {
+            out[written++] = fallback_type[j];
+        }
+        out[written] = '\0';
+        return written > 0;
     }
     return false;
 }

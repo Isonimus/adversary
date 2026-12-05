@@ -259,12 +259,13 @@ void test_parse_mdns_strips_control_bytes() {
     TEST_ASSERT_EQUAL_STRING("Iker", out);
 }
 
-// --- underscore-prefix labels are skipped -----------------------------------
+// --- instance name wins over service-type fallback --------------------------
 
 void test_parse_mdns_skips_service_type_takes_instance() {
     // Two PTR records: first PTR RDATA is a service type (_airplay._tcp.local),
-    // second PTR RDATA is an instance (Apple TV._airplay._tcp.local). The
-    // decoder must skip the first and return the second.
+    // second is an instance (Apple TV._airplay._tcp.local). The service type
+    // is kept as a fallback (slice-0197 blocker fix), but a concrete instance
+    // name in the same reply must take precedence.
     std::vector<uint8_t> buf;
     pushHeader(buf, 0x1234, 0x8400, 0, 2, 0, 0);
     // Record 1
@@ -292,6 +293,61 @@ void test_parse_mdns_skips_service_type_takes_instance() {
     TEST_ASSERT_EQUAL_STRING("Apple TV", out);
 }
 
+// --- service-type-only reply falls back to stripped service type -----------
+
+void test_parse_mdns_service_type_only_returns_stripped_type() {
+    // Real-world: a `_services._dns-sd._udp.local` meta-query answer carries
+    // only service-type PTRs (RFC 6763 §9), e.g. `_googlecast._tcp.local`.
+    // Without a follow-up per-type query there is no instance name on the
+    // wire, so the decoder returns the first service type with the leading
+    // underscore stripped. This converts a would-be empty name ("dead feature
+    // on real LANs") into a useful "what is this device" hint.
+    std::vector<uint8_t> buf;
+    pushHeader(buf, 0x1234, 0x8400, 0, 1, 0, 0);
+    pushLiteralName(buf, {"_services", "_dns-sd", "_udp", "local"});
+    pushU16(buf, 12);
+    pushU16(buf, 1);
+    pushU32(buf, 120);
+    std::vector<uint8_t> rdata;
+    pushLiteralName(rdata, {"_googlecast", "_tcp", "local"});
+    pushU16(buf, static_cast<uint16_t>(rdata.size()));
+    buf.insert(buf.end(), rdata.begin(), rdata.end());
+
+    char out[32]{};
+    TEST_ASSERT_TRUE(parseMdnsInstanceName(buf.data(), buf.size(),
+                                           out, sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING("googlecast", out);
+}
+
+void test_parse_mdns_service_type_fallback_takes_first_only() {
+    // When no instance name is present, the FIRST service type wins (stable
+    // naming: a host advertising multiple services always surfaces the same
+    // row text across sweeps).
+    std::vector<uint8_t> buf;
+    pushHeader(buf, 0x1234, 0x8400, 0, 2, 0, 0);
+    pushLiteralName(buf, {"_services", "_dns-sd", "_udp", "local"});
+    pushU16(buf, 12);
+    pushU16(buf, 1);
+    pushU32(buf, 120);
+    std::vector<uint8_t> rdata1;
+    pushLiteralName(rdata1, {"_googlecast", "_tcp", "local"});
+    pushU16(buf, static_cast<uint16_t>(rdata1.size()));
+    buf.insert(buf.end(), rdata1.begin(), rdata1.end());
+    pushLiteralName(buf, {"_services", "_dns-sd", "_udp", "local"});
+    pushU16(buf, 12);
+    pushU16(buf, 1);
+    pushU32(buf, 120);
+    std::vector<uint8_t> rdata2;
+    pushLiteralName(rdata2, {"_spotify-connect", "_tcp", "local"});
+    pushU16(buf, static_cast<uint16_t>(rdata2.size()));
+    buf.insert(buf.end(), rdata2.begin(), rdata2.end());
+
+    char out[32]{};
+    TEST_ASSERT_TRUE(parseMdnsInstanceName(buf.data(), buf.size(),
+                                           out, sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING("googlecast", out);
+}
+
 // --- short datagram ---------------------------------------------------------
 
 void test_parse_mdns_short_datagram_returns_false() {
@@ -313,6 +369,8 @@ int main(int, char**) {
     RUN_TEST(test_parse_mdns_truncates_long_instance_name);
     RUN_TEST(test_parse_mdns_strips_control_bytes);
     RUN_TEST(test_parse_mdns_skips_service_type_takes_instance);
+    RUN_TEST(test_parse_mdns_service_type_only_returns_stripped_type);
+    RUN_TEST(test_parse_mdns_service_type_fallback_takes_first_only);
     RUN_TEST(test_parse_mdns_short_datagram_returns_false);
     return UNITY_END();
 }
