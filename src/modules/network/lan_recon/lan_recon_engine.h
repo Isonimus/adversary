@@ -136,6 +136,11 @@ public:
     /// Total /24 hosts scanned so far (progress for the footer).
     uint32_t swept() const { return swept_; }
     uint32_t sweepTotal() const { return sweep_total_; }
+    /// Count of ARP replies dropped at ingest because the host table was full
+    /// and the MAC was not already present. 0 when the table never saturated.
+    /// Surfaced in the footer so the operator knows a "DONE N hosts" result
+    /// was in fact capped (slice-0205 / release-blocker C2).
+    uint32_t saturationDropped() const { return sat_dropped_; }
 
 private:
 #ifdef ESP32
@@ -165,6 +170,7 @@ private:
     uint32_t          netmask_;
     uint32_t          swept_;
     uint32_t          sweep_total_;
+    uint32_t          sat_dropped_;        // host-table-full drops, slice-0205 / C2
     std::atomic<bool> cancel_;             // terminate the whole engine (stop())
     std::atomic<bool> cancel_probe_;       // cancel just the current per-host probe
     std::atomic<int>  probe_request_tcp_;  // single-slot TCP probe request, -1 = none

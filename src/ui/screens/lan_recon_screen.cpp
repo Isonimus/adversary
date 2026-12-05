@@ -277,6 +277,7 @@ void LanReconScreen::refreshFooter() {
     const unsigned swept = (g_engine ? g_engine->swept() : 0u);
     const unsigned total = (g_engine ? g_engine->sweepTotal() : 0u);
     const unsigned hosts = static_cast<unsigned>(g_engine ? g_engine->hosts().size() : 0u);
+    const unsigned sat   = (g_engine ? g_engine->saturationDropped() : 0u);
     LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
     switch (st) {
         case LanReconState::SWEEPING:
@@ -286,10 +287,20 @@ void LanReconScreen::refreshFooter() {
             snprintf(right, sizeof(right), "PROBE %u/%u", swept, total);   // <= 13 ch
             break;
         case LanReconState::DONE:
-            snprintf(right, sizeof(right), "DONE  %u hosts", hosts);       // <= 15 ch
+            // slice-0205 / C2: surface host-table saturation once sweep is
+            // settled, so "DONE N hosts" never masks a capped scan.
+            if (sat > 0) {
+                snprintf(right, sizeof(right), "DONE %uh +%udrop", hosts, sat);
+            } else {
+                snprintf(right, sizeof(right), "DONE  %u hosts", hosts);
+            }
             break;
         case LanReconState::CANCELLED:
-            snprintf(right, sizeof(right), "CANC %u/%u  %uh", swept, total, hosts);  // <= 17 ch
+            if (sat > 0) {
+                snprintf(right, sizeof(right), "CANC %uh +%ud", hosts, sat);
+            } else {
+                snprintf(right, sizeof(right), "CANC %u/%u  %uh", swept, total, hosts);
+            }
             break;
         default:
             snprintf(right, sizeof(right), "IDLE");

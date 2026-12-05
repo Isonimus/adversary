@@ -96,6 +96,7 @@ LanReconEngine::LanReconEngine()
       netmask_(0),
       swept_(0),
       sweep_total_(0),
+      sat_dropped_(0),
       cancel_(false),
       cancel_probe_(false),
       probe_request_tcp_(-1),
@@ -145,6 +146,7 @@ bool LanReconEngine::start(const char* ssid, uint32_t self_ip_be, uint32_t gatew
     probe_request_udp_.store(-1);
     swept_ = 0;
     sweep_total_ = 0;
+    sat_dropped_ = 0;
     self_ip_    = self_ip_be;
     gateway_ip_ = gateway_ip_be;
     netmask_    = netmask_be;
@@ -293,6 +295,11 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
         auto res = hosts_.upsertArp(reply.reply_mac, reply.reply_ip_be, millis());
         res_index = res.index;
         inserted  = res.inserted;
+        // slice-0205 / C2: table-full saturation on a new MAC. res.index == -1
+        // only on {full && MAC not already present}; existing-MAC refresh at
+        // capacity still returns its slot index with inserted=false. Count the
+        // true drops so the footer can surface them.
+        if (res_index < 0 && !inserted) ++sat_dropped_;
         if (res_index >= 0 && reply.reply_ip_be == gateway_ip_) {
             hosts_.setFlag(res_index, LAN_HOST_FLAG_GATEWAY, true);
         }
@@ -412,10 +419,16 @@ void LanReconEngine::sweepArp() {
     }
     if (retried > 0) drainSnifferWindow(ARP_RETRY_DRAIN_MS);
 
-    LOG_W("LANENG", "sweep done: hosts=%u pushed=%u dropped=%u",
+    LOG_W("LANENG", "sweep done: hosts=%u pushed=%u dropped=%u sat=%u",
           static_cast<unsigned>(hosts_.size()),
           static_cast<unsigned>(sniffer_.pushed()),
-          static_cast<unsigned>(sniffer_.dropped()));
+          static_cast<unsigned>(sniffer_.dropped()),
+          static_cast<unsigned>(sat_dropped_));
+    if (sat_dropped_ > 0) {
+        LOG_W("LANENG", "sweep saturation: table full, dropped %u new hosts (cap=%u)",
+              static_cast<unsigned>(sat_dropped_),
+              static_cast<unsigned>(LAN_HOST_TABLE_CAPACITY));
+    }
 }
 
 void LanReconEngine::publishHostUpdate(const LanHost& host) {
