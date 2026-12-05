@@ -320,11 +320,17 @@ void LanReconEngine::sweepArp() {
     // ones lwIP would not cache (replies to peers, gratuitous ARPs) and the slice-0185
     // L2TAP attempt is in reflog only (ADR-0176 amended).
 
-    uint32_t network_be   = self_ip_ & netmask_;
-    uint32_t broadcast_be = network_be | ~netmask_;
-    uint32_t net_h  = ntohl(network_be);
-    uint32_t bcst_h = ntohl(broadcast_be);
+    uint32_t net_h  = 0;
+    uint32_t bcst_h = 0;
+    bool clamped   = false;
+    computeSweepWindow(self_ip_, netmask_, &net_h, &bcst_h, &clamped);
     if (bcst_h <= net_h + 1) return;  // /31 or /32: nothing to sweep
+    if (clamped) {
+        // slice-0199: mask wider than /24 (common on ISP CPE reporting /16).
+        // sweepArp is bounded to the /24 around self so the fan-out stays sane.
+        LOG_W("LANENG", "sweepArp: netmask wider than /24 (%08x), clamping to /24 around self",
+              static_cast<unsigned>(ntohl(netmask_)));
+    }
     sweep_total_ = bcst_h - net_h - 1;
 
     struct netif* nif = netif_default;
@@ -359,9 +365,11 @@ void LanReconEngine::sweepArp() {
 
     // Retry pass: re-fire any /24 slot that did not land in hosts_ yet. upsertArp is
     // idempotent on {mac, ip} so a re-seen host is a no-op; the retry is pure TX cost.
-    // Target cap matches Phase 1's old misses[] buffer sizing (254 slots).
+    // Loop termination is the /24-bounded `h < bcst_h` alone (slice-0199); the old
+    // `retried < 254` cap was a vestigial sizing from the retired slice-0185 misses[]
+    // buffer and is redundant now that the sweep is clamped to /24.
     uint32_t retried = 0;
-    for (uint32_t h = net_h + 1; h < bcst_h && !cancel_.load() && retried < 254; ++h) {
+    for (uint32_t h = net_h + 1; h < bcst_h && !cancel_.load(); ++h) {
         uint32_t target_be = htonl(h);
         if (target_be == self_ip_ || target_be == gateway_ip_) continue;
         bool already_seen;

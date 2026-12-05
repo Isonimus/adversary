@@ -27,6 +27,39 @@
 
 namespace adversary {
 
+/**
+ * Compute the sweep window for sweepArp() from the station's own IP + netmask
+ * (both network byte order). Pure arithmetic, no lwIP dependency, host-testable.
+ *
+ * - If the native netmask spans more than 256 addresses the window is clamped to
+ *   the /24 that contains self_ip_be (the common-case home LAN size). An ISP CPE
+ *   reporting /16 (netmask 255.255.0.0) would otherwise fan out ~65 k ARPs and
+ *   starve the shared radio for minutes. See slice-0199.
+ * - Narrower masks (/25 and smaller) are honored unchanged.
+ * - `clamped_out` reports whether the native window was wider than /24; callers
+ *   use it to emit one WARN so the operator sees the truncation.
+ *
+ * Outputs are host byte order to match the walk variables in sweepArp.
+ */
+inline void computeSweepWindow(uint32_t self_ip_be, uint32_t netmask_be,
+                               uint32_t* net_h_out, uint32_t* bcst_h_out,
+                               bool* clamped_out) {
+    uint32_t network_be   = self_ip_be & netmask_be;
+    uint32_t broadcast_be = network_be | ~netmask_be;
+    uint32_t net_h  = __builtin_bswap32(network_be);
+    uint32_t bcst_h = __builtin_bswap32(broadcast_be);
+    if (bcst_h - net_h > 255u) {
+        uint32_t self_h = __builtin_bswap32(self_ip_be);
+        net_h  = self_h & 0xFFFFFF00u;
+        bcst_h = net_h | 0x000000FFu;
+        *clamped_out = true;
+    } else {
+        *clamped_out = false;
+    }
+    *net_h_out  = net_h;
+    *bcst_h_out = bcst_h;
+}
+
 enum class LanReconState : uint8_t {
     IDLE,
     SWEEPING,     // ARP sweep across /24
