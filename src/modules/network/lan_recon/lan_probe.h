@@ -108,6 +108,35 @@ bool parseHttpUrl(const char* url, uint32_t* out_ip_be, uint16_t* out_port,
                   char* out_path, size_t out_path_len);
 
 /**
+ * Decide whether to follow an SSDP `LOCATION:` URL into an HTTP GET, given
+ * the IP we actually probed. Guards against SSRF (slice-0200, release
+ * blocker A2): a hostile SSDP responder on a shared LAN could point the
+ * LOCATION at any dotted-quad to make the device fire an authenticated
+ * GET on its behalf. The guard is two-fold:
+ *   1. The URL's host must equal `target_ip_be` (we only trust a reply
+ *      from the same IP we chose to probe to point at itself).
+ *   2. The port must be in the UPnP allow-list: 80, 8080, 1900, 5000, or
+ *      the IANA dynamic range (>= 49152, RFC 6335).
+ * Returns `SsdpFollowupDecision::OK` with `out_*` populated when the
+ * caller should proceed with `netHttpGetBody`; otherwise one of
+ * `CROSS_HOST`, `BAD_URL`, `BAD_PORT` and the caller logs + skips.
+ * Pure function, host-testable, no lwIP.
+ */
+enum class SsdpFollowupDecision : uint8_t {
+    OK,
+    BAD_URL,
+    CROSS_HOST,
+    BAD_PORT,
+};
+
+SsdpFollowupDecision decideSsdpHttpFollowup(const char* url,
+                                            uint32_t target_ip_be,
+                                            uint32_t* out_ip_be,
+                                            uint16_t* out_port,
+                                            char* out_path,
+                                            size_t out_path_len);
+
+/**
  * Extract a short, human-readable banner from an HTTP response buffer. Preference order:
  *   1. the `Server:` response header value (trimmed, trailing CR/LF stripped),
  *   2. the HTML `<title>` element inner text,

@@ -549,8 +549,14 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
                             uint32_t up_ip_be = 0;
                             uint16_t up_port  = 0;
                             char     up_path[96];
-                            if (parseHttpUrl(url, &up_ip_be, &up_port,
-                                             up_path, sizeof(up_path))) {
+                            // slice-0200 (A2): guard against SSRF. A hostile peer
+                            // can craft a LOCATION URL pointing anywhere on the LAN;
+                            // only follow it when the URL host equals the IP we
+                            // actually probed and the port is in the UPnP allow-list.
+                            const SsdpFollowupDecision d = decideSsdpHttpFollowup(
+                                url, target_ip, &up_ip_be, &up_port,
+                                up_path, sizeof(up_path));
+                            if (d == SsdpFollowupDecision::OK) {
                                 char xml[768];
                                 size_t xml_n = netHttpGetBody(
                                     up_ip_be, up_port, up_path,
@@ -560,7 +566,17 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
                                     parseUpnpFriendlyName(xml, xml_n,
                                         local_name, sizeof(local_name));
                                 }
+                            } else if (d == SsdpFollowupDecision::CROSS_HOST) {
+                                LOG_W("LANENG",
+                                      "ssdp: cross-host LOCATION rejected target=%08x url_ip=%08x",
+                                      static_cast<unsigned>(ntohl(target_ip)),
+                                      static_cast<unsigned>(ntohl(up_ip_be)));
+                            } else if (d == SsdpFollowupDecision::BAD_PORT) {
+                                LOG_W("LANENG",
+                                      "ssdp: LOCATION port %u outside allow-list rejected",
+                                      static_cast<unsigned>(up_port));
                             }
+                            // BAD_URL: fall through quietly, nothing actionable
                         }
                     }
                 }

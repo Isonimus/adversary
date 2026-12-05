@@ -561,6 +561,27 @@ bool parseHttpUrl(const char* url, uint32_t* out_ip_be, uint16_t* out_port,
     return path_len > 0;
 }
 
+SsdpFollowupDecision decideSsdpHttpFollowup(const char* url,
+                                            uint32_t target_ip_be,
+                                            uint32_t* out_ip_be,
+                                            uint16_t* out_port,
+                                            char* out_path,
+                                            size_t out_path_len) {
+    if (!parseHttpUrl(url, out_ip_be, out_port, out_path, out_path_len)) {
+        return SsdpFollowupDecision::BAD_URL;
+    }
+    if (*out_ip_be != target_ip_be) {
+        return SsdpFollowupDecision::CROSS_HOST;
+    }
+    const uint16_t p = *out_port;
+    const bool port_ok = (p == 80 || p == 8080 || p == 1900 || p == 5000)
+                      || (p >= 49152);
+    if (!port_ok) {
+        return SsdpFollowupDecision::BAD_PORT;
+    }
+    return SsdpFollowupDecision::OK;
+}
+
 bool parseUpnpFriendlyName(const char* xml, size_t xml_len,
                            char* out_name, size_t out_name_len) {
     if (!out_name || out_name_len == 0) return false;
