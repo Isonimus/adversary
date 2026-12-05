@@ -43,6 +43,8 @@ LanReconTarget                  g_sessionTarget{"", "", 0, 0, 0, 0, false};
 bool                            g_engineStarted = false;
 bool                            g_connectKicked = false;
 bool                            g_assocFailed   = false;
+bool                            g_linkLost      = false;    // slice-0206 / C3
+uint32_t                        g_linkLostSince = 0;        // slice-0206 / C3, 0 = link ok
 int                             g_selectedIndex = 0;
 uint32_t                        g_showStartMs   = 0;
 
@@ -53,12 +55,18 @@ void clearSession() {
     g_engineStarted = false;
     g_connectKicked = false;
     g_assocFailed   = false;
+    g_linkLost      = false;
+    g_linkLostSince = 0;
     g_selectedIndex = 0;
 }
 
 constexpr uint32_t REDRAW_INTERVAL_MS = 500;
 constexpr uint32_t PROBING_REDRAW_INTERVAL_MS = 150;  // tighter tick so "probing..." feels live
 constexpr uint32_t ASSOC_TIMEOUT_MS   = 12000;
+// slice-0206 / C3: WiFi.status() reports non-connected briefly during channel
+// events; debounce so a one-tick blip does not kill the sweep. 1.5 s is an
+// order of magnitude under ASSOC_TIMEOUT_MS and well over observed blip width.
+constexpr uint32_t LINK_LOST_DEBOUNCE_MS = 1500;
 
 } // namespace
 
@@ -255,6 +263,26 @@ void LanReconScreen::update() {
         }
     }
 
+    // slice-0206 / C3: once the engine is running, keep watching the STA link.
+    // If the AP reboots, the client is kicked, or the STA roams, probes run
+    // against torn-down sockets forever and the UI freezes mid "SWEEP x/y".
+    // Debounce a single bad sample; sustained loss stops the engine and
+    // surfaces "LINK LOST" through the footer (handled in refreshFooter).
+    if (g_engineStarted && !g_linkLost) {
+        bool connected = (WiFi.status() == WL_CONNECTED &&
+                          WiFi.localIP() != IPAddress(0, 0, 0, 0));
+        if (connected) {
+            g_linkLostSince = 0;
+        } else {
+            if (g_linkLostSince == 0) g_linkLostSince = now;
+            if (now - g_linkLostSince > LINK_LOST_DEBOUNCE_MS) {
+                if (g_engine) g_engine->stop();
+                g_linkLost = true;
+                needsRedraw_ = true;
+            }
+        }
+    }
+
     // Tighten the redraw cadence while a probe is in flight so "probing..." updates
     // feel live; fall back to the slower idle tick once the engine is DONE/SWEEPING.
     uint32_t interval = REDRAW_INTERVAL_MS;
@@ -279,6 +307,13 @@ void LanReconScreen::refreshFooter() {
     const unsigned hosts = static_cast<unsigned>(g_engine ? g_engine->hosts().size() : 0u);
     const unsigned sat   = (g_engine ? g_engine->saturationDropped() : 0u);
     LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
+    if (g_linkLost) {
+        // slice-0206 / C3: override all engine-state formats. The sweep is
+        // stopped and the numbers it would show are stale.
+        snprintf(right, sizeof(right), "LINK LOST");
+        footerHints_.setRightContent(right);
+        return;
+    }
     switch (st) {
         case LanReconState::SWEEPING:
             snprintf(right, sizeof(right), "SWEEP %u/%u", swept, total);   // <= 13 ch
@@ -338,7 +373,8 @@ void LanReconScreen::drawList(Canvas& canvas) {
         canvas.setCursor(20, startY + 40);
         LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
         const char* msg = "sweeping /24 ...";
-        if (g_assocFailed)                     msg = "association failed";
+        if (g_linkLost)                        msg = "connection lost";
+        else if (g_assocFailed)                msg = "association failed";
         else if (!g_engineStarted)             msg = "associating ...";
         else if (st == LanReconState::DONE)   msg = "sweep done, 0 hosts";
         canvas.print(msg);
