@@ -87,12 +87,16 @@ void RfidScreen::hide() {
 void RfidScreen::update() {
     if (!m_active) return;
 
+    // Drive the manager every tick so the slice-0197 absence probe runs even
+    // after the screen has settled on RESULT; otherwise `RFID_TAG_LOST` can
+    // never fire while the operator is looking at the detected tag.
+    m_manager.update();
+
     if (m_state == State::IDLE || m_state == State::READING) {
-        m_manager.update();
         if (m_manager.getLastTag()) {
             m_state = State::RESULT;
             m_needsRedraw = true;
-            
+
             // Update hints: No more redundant Enter: Read. Add Details.
             bool canAudit = !(m_manager.getLastTag()->sak & 0x20);
             footerHints_.setHints({
@@ -102,6 +106,12 @@ void RfidScreen::update() {
                 {'w', "Write", true}
             });
         }
+    } else if (m_state == State::RESULT && !m_manager.getLastTag()) {
+        // Absence probe (slice-0197) cleared the tag: fall back to the pre-detect
+        // screen so the UI matches reality instead of showing a stale card.
+        m_state = State::IDLE;
+        footerHints_.setHints({{'\n', "Read", true}});
+        m_needsRedraw = true;
     }
 
     // Periodically force redraw for animations or time updates
@@ -770,15 +780,18 @@ void RfidScreen::startAuditWithOptions(bool readData) {
         .readData = readData
     };
 
-    // Run audit with options
+    // Suspend the absence-timer probe for the duration: it shares the reader
+    // with the audit's transceive traffic (slice-0197).
+    m_manager.setBusy(true);
     int result = m_audit->runDictionaryAttack([this](const AuditProgressInfo& info) {
         m_lastAuditProgress = info;
         m_auditProgress = info.overallProgress;
         m_keysFound = info.keysFound;
         m_needsRedraw = true;
-        adversary_ui_render_forced(); 
+        adversary_ui_render_forced();
         delay(1);
     }, opts);
+    m_manager.setBusy(false);
     
     if (result == -1) {
         m_state = State::RESULT;
@@ -1262,6 +1275,7 @@ void RfidScreen::startWrite() {
     adversary_ui_render_forced();  // Show the progress screen before the blocking restore.
 
     RfidWriter writer(m_manager.getReader());
+    m_manager.setBusy(true);  // slice-0197: hold the absence probe during restore.
     m_writeResult = writer.restore(m_writePlan, m_writeDump, m_writeIncludeUid,
         [this](const WriteProgress& progress) {
             m_writeProgressDone = progress.done;
@@ -1270,6 +1284,7 @@ void RfidScreen::startWrite() {
             adversary_ui_render_forced();
             delay(1);
         });
+    m_manager.setBusy(false);
 
     m_state = State::WRITE_SUMMARY;
     m_needsRedraw = true;

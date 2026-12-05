@@ -87,6 +87,40 @@ void RFIDManager::update() {
 
     // Look for new cards
     if (!m_rfid->PICC_IsNewCardPresent()) {
+        // Absence timer (slice-0197): verify presence at ~1 Hz when no module is
+        // busy. The outer poll says "no NEW card", which is also what it says for
+        // a card sitting on the reader (HALT is intentionally skipped to keep it
+        // ACTIVE for audits). A HALT + WUPA + ReadCardSerial probe distinguishes
+        // "still there" from "gone" without disturbing a happy audit.
+        if (m_hasTag && !m_busy &&
+            (millis() - m_lastPresenceProbeMs) >= kPresenceProbeIntervalMs) {
+            m_lastPresenceProbeMs = millis();
+
+            m_rfid->PICC_HaltA();
+            byte atqa[2];
+            byte atqaSize = sizeof(atqa);
+            const bool present =
+                m_rfid->PICC_WakeupA(atqa, &atqaSize) == MFRC522_I2C::STATUS_OK &&
+                m_rfid->PICC_ReadCardSerial();
+
+            if (present) {
+                m_absenceTracker.onProbeSuccess(millis());
+                m_lastTag.lastSeen = millis();
+            } else {
+                const AbsenceVerdict verdict = m_absenceTracker.onProbeFailed();
+                if (verdict.lostFired) {
+                    LOG_I("RFID", "Tag Lost: %s", m_lastTag.uid.c_str());
+                    EventData evt(EventType::RFID_TAG_LOST);
+                    strncpy(evt.payload.network.ssid, m_lastTag.uid.c_str(), 32);
+                    EventBus::getInstance().publish(evt);
+
+                    m_hasTag = false;
+                    m_lastNotifiedUid = "";          // re-approach fires a fresh DETECTED
+                    m_absenceTracker.reset();
+                    m_rfid->PCD_StopCrypto1();       // mirror clearTag()'s crypto reset
+                }
+            }
+        }
         return;
     }
 
@@ -163,6 +197,12 @@ void RFIDManager::update() {
         EventBus::getInstance().publish(event);
 
         m_lastNotifiedUid = m_lastTag.uid;
+
+        // New DETECTED edge: zero the debounce so a fresh session starts clean
+        // (slice-0197). A previous LOST that got latched would otherwise block
+        // the next LOST for this same UID.
+        m_absenceTracker.reset();
+        m_lastPresenceProbeMs = millis();
     }
 
     // We do NOT Halt here anymore, to keep the tag ACTIVE for immediate auditing.
@@ -230,6 +270,7 @@ void RFIDManager::clearTag() {
     }
     m_hasTag = false;
     m_lastNotifiedUid = ""; // Reset to allow re-notifying if same tag returns
+    m_absenceTracker.reset();
 }
 
 void RFIDManager::activate() {
@@ -258,6 +299,9 @@ void RFIDManager::resetForTest() {
     m_hasTag = false;
     m_lastNotifiedUid = "";
     m_lastScanTime = 0;
+    m_busy = false;
+    m_lastPresenceProbeMs = 0;
+    m_absenceTracker.reset();
 }
 
 } // namespace adversary

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "rfid_absence_tracker.h"
+
 namespace adversary {
 
 /**
@@ -94,6 +96,17 @@ public:
     void clearTag();
 
     /**
+     * @brief Mark the RFID subsystem busy with a long-running operation (slice-0197).
+     *
+     * The presence probe inside update() must not fire during audits / dumps /
+     * writes: it would HALT the card out from under the in-flight transceive
+     * traffic. The RFID screen wraps each long operation with setBusy(true/false);
+     * the probe simply skips its tick while the flag is on.
+     */
+    void setBusy(bool busy) { m_busy = busy; }
+    bool isBusy() const { return m_busy; }
+
+    /**
      * @brief Reset state for unit testing (not used in firmware)
      */
     void resetForTest();
@@ -123,7 +136,13 @@ private:
     bool m_hasTag;
     uint32_t m_lastScanTime;
 
+    // Absence-timer state (slice-0197). Probe cadence, busy gate, and debounce.
+    bool m_busy = false;
+    uint32_t m_lastPresenceProbeMs = 0;
+    RfidAbsenceTracker m_absenceTracker;
+
     static constexpr uint8_t I2C_ADDR = 0x28;
+    static constexpr uint32_t kPresenceProbeIntervalMs = 1000;
 };
 
 } // namespace adversary
