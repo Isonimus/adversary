@@ -52,11 +52,15 @@ constexpr ProbePort kProbePorts[] = {
 
 // A single-port cancel latency (one iteration of the probe loop) must fit inside the
 // stop() budget so stop() returning does not race with a still-running worker that
-// g_engine.reset() would then free. The 300 + 600 = 900 ms worst case fits in 1500 ms;
-// a future bump to either timeout would be caught here instead of surfacing as UAF.
+// g_engine.reset() would then free. The banner path is TCP connect + one HTTP select;
+// the SSDP follow-up is TCP connect + the drain loop capped at LAN_HTTP_TOTAL_CAP_MS
+// (slice-0201). Both cases fit within kStopBudgetMs with margin.
 static_assert(LAN_PROBE_TCP_TIMEOUT_MS + LAN_PROBE_HTTP_TIMEOUT_MS < kStopBudgetMs,
-              "per-port probe latency can exceed stop() cancel budget: raise kStopBudgetMs "
-              "or lower the probe timeouts");
+              "per-port banner probe latency can exceed stop() cancel budget: raise "
+              "kStopBudgetMs or lower the probe timeouts");
+static_assert(LAN_PROBE_TCP_TIMEOUT_MS + LAN_HTTP_TOTAL_CAP_MS < kStopBudgetMs,
+              "SSDP follow-up HTTP drain cap can exceed stop() cancel budget: raise "
+              "kStopBudgetMs or lower LAN_HTTP_TOTAL_CAP_MS");
 
 // slice-0182 adds an SSDP follow-up HTTP GET on the LOCATION URL. Worst-case cancel
 // latency on that path is one TCP connect + one HTTP recv (we check cancel_probe_ at
@@ -97,6 +101,7 @@ LanReconEngine::LanReconEngine()
       probe_request_tcp_(-1),
       probe_request_udp_(-1),
       running_(false),
+      leaked_(false),
       state_(LanReconState::IDLE)
 #ifdef ESP32
       , task_(nullptr), hosts_mutex_(nullptr)
@@ -110,6 +115,14 @@ LanReconEngine::LanReconEngine()
 LanReconEngine::~LanReconEngine() {
     stop();
 #ifdef ESP32
+    if (leaked_.load()) {
+        // Worker was still running when stop()'s budget expired. Deleting
+        // hosts_mutex_ now races with probeHostAt's HostsLock → FreeRTOS
+        // aborts on a destroyed-mutex take. Leak the mutex deliberately;
+        // the LOG_E in stop() is the audit trail (slice-0201, A3).
+        LOG_E("LANENG", "~LanReconEngine: leaking hosts_mutex_ (task still running)");
+        return;
+    }
     if (hosts_mutex_) {
         vSemaphoreDelete(hosts_mutex_);
         hosts_mutex_ = nullptr;
@@ -183,6 +196,14 @@ void LanReconEngine::stop() {
     uint32_t t0 = millis();
     while (running_.load() && (millis() - t0) < kStopBudgetMs) {
         vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (running_.load()) {
+        // Worker did not exit within budget. Something downstream (a slow-drip
+        // peer in netHttpGetBody, a wedged socket) is holding the probe loop.
+        // Flag the destructor to leak hosts_mutex_ rather than delete it from
+        // under the still-running task (slice-0201 / release-blocker A3).
+        leaked_.store(true);
+        LOG_E("LANENG", "stop: budget expired, task still running (leaking)");
     }
     sniffer_.stop();
     task_ = nullptr;
@@ -561,7 +582,8 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
                                 size_t xml_n = netHttpGetBody(
                                     up_ip_be, up_port, up_path,
                                     xml, sizeof(xml),
-                                    LAN_PROBE_HTTP_TIMEOUT_MS);
+                                    LAN_PROBE_HTTP_TIMEOUT_MS,
+                                    &cancel_probe_);
                                 if (xml_n > 0) {
                                     parseUpnpFriendlyName(xml, xml_n,
                                         local_name, sizeof(local_name));

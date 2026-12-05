@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -17,6 +18,27 @@ namespace adversary {
 /// Timeout for a single probe. Short because we may probe 9 ports per host across /24.
 constexpr uint32_t LAN_PROBE_TCP_TIMEOUT_MS = 300;
 constexpr uint32_t LAN_PROBE_HTTP_TIMEOUT_MS = 600;
+/// Overall wall-time cap on `netHttpGetBody`'s connect-plus-drain. A hostile peer
+/// that trickles one byte per select() satisfies the per-iteration timeout
+/// indefinitely; this cap bounds the whole call so stop()'s cancel budget is
+/// never outrun by a slow-drip response (slice-0201, release-blocker A3).
+constexpr uint32_t LAN_HTTP_TOTAL_CAP_MS = 1000;
+/// Per-iteration recv budget during HTTP drain. Short so cancel latency is
+/// bounded; the outer cap above limits how many iterations can run.
+constexpr uint32_t LAN_HTTP_RECV_SLICE_MS = 100;
+
+/**
+ * Per-iteration recv budget for the HTTP drain loop. Pure, host-testable.
+ * Returns 0 when the loop must exit (cancel asserted or overall cap
+ * exhausted); otherwise returns `min(LAN_HTTP_RECV_SLICE_MS, cap_ms - elapsed_ms)`.
+ */
+inline uint32_t nextHttpRecvBudgetMs(uint32_t elapsed_ms, uint32_t cap_ms,
+                                     bool cancelled) {
+    if (cancelled) return 0;
+    if (elapsed_ms >= cap_ms) return 0;
+    const uint32_t remaining = cap_ms - elapsed_ms;
+    return remaining < LAN_HTTP_RECV_SLICE_MS ? remaining : LAN_HTTP_RECV_SLICE_MS;
+}
 /// UDP probe recv window. Service-shaped request goes out, bounded wait for a real reply.
 /// Longer than TCP because mDNS/SSDP responders may rate-limit to ~200 ms.
 constexpr uint32_t LAN_PROBE_UDP_TIMEOUT_MS = 500;
@@ -194,7 +216,8 @@ bool netHttpGet(uint32_t ip_be, uint16_t port, const char* path,
  * failure / timeout / malformed response.
  */
 size_t netHttpGetBody(uint32_t ip_be, uint16_t port, const char* path,
-                      char* out, size_t out_len, uint32_t timeout_ms);
+                      char* out, size_t out_len, uint32_t connect_timeout_ms,
+                      const std::atomic<bool>* cancel_flag = nullptr);
 #endif
 
 } // namespace adversary

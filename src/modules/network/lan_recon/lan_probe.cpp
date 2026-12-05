@@ -10,6 +10,7 @@
 #include <cstring>
 
 #ifdef ESP32
+#include <Arduino.h>  // millis()
 #include <lwip/sockets.h>
 #include <lwip/netdb.h>
 #include <fcntl.h>
@@ -201,7 +202,8 @@ bool netHttpGet(uint32_t ip_be, uint16_t port, const char* path,
 }
 
 size_t netHttpGetBody(uint32_t ip_be, uint16_t port, const char* path,
-                      char* out, size_t out_len, uint32_t timeout_ms) {
+                      char* out, size_t out_len, uint32_t connect_timeout_ms,
+                      const std::atomic<bool>* cancel_flag) {
     if (!out || out_len == 0) return 0;
     out[0] = '\0';
     if (!path || !path[0]) path = "/";
@@ -219,7 +221,7 @@ size_t netHttpGetBody(uint32_t ip_be, uint16_t port, const char* path,
     if (rc == 0) {
         reached = true;
     } else if (errno == EINPROGRESS) {
-        reached = waitWritable(fd, timeout_ms);
+        reached = waitWritable(fd, connect_timeout_ms);
     }
     if (!reached) {
         ::close(fd);
@@ -238,19 +240,28 @@ size_t netHttpGetBody(uint32_t ip_be, uint16_t port, const char* path,
     }
     ::send(fd, req, static_cast<size_t>(req_len), 0);
 
-    // Drain until EOF or `out` is full. UPnP device XML is small (<= 2 KB in
-    // practice), so one or two recv() calls suffice. We bound by timeout per
-    // iteration via select() so a half-open connection cannot hang.
+    // Drain until EOF, `out` is full, overall cap is reached, or cancel. UPnP
+    // device XML is small (<= 2 KB in practice); the overall cap bounds the
+    // call so a slow-drip peer cannot keep the loop alive past the engine's
+    // stop() budget (slice-0201 / release-blocker A3).
+    const uint32_t drain_start = millis();
     size_t written = 0;
     while (written + 1 < out_len) {
+        const uint32_t elapsed = millis() - drain_start;
+        const bool cancelled = cancel_flag && cancel_flag->load();
+        const uint32_t slice = nextHttpRecvBudgetMs(elapsed,
+                                                    LAN_HTTP_TOTAL_CAP_MS,
+                                                    cancelled);
+        if (slice == 0) break;
         fd_set rd;
         FD_ZERO(&rd);
         FD_SET(fd, &rd);
         timeval tv;
-        tv.tv_sec  = timeout_ms / 1000;
-        tv.tv_usec = (timeout_ms % 1000) * 1000;
+        tv.tv_sec  = slice / 1000;
+        tv.tv_usec = (slice % 1000) * 1000;
         int sel = ::select(fd + 1, &rd, nullptr, nullptr, &tv);
-        if (sel <= 0) break;
+        if (sel < 0) break;
+        if (sel == 0) continue;  // slice expired: re-check cap + cancel at top
         int n = ::recv(fd, out + written, out_len - 1 - written, 0);
         if (n <= 0) break;
         written += static_cast<size_t>(n);

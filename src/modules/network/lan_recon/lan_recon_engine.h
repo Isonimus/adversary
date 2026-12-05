@@ -170,6 +170,12 @@ private:
     std::atomic<int>  probe_request_tcp_;  // single-slot TCP probe request, -1 = none
     std::atomic<int>  probe_request_udp_;  // single-slot UDP probe request, -1 = none
     std::atomic<bool> running_;
+    /// Set by stop() if the task was still running when the cancel budget
+    /// expired. The destructor reads it and refuses to delete hosts_mutex_
+    /// (which the still-running probeHostAt would otherwise take → abort in
+    /// FreeRTOS → UAF). Deliberate ~100-byte leak with a LOG_E audit trail;
+    /// slice-0201 / release-blocker A3.
+    std::atomic<bool> leaked_;
     std::atomic<LanReconState> state_;
 #ifdef ESP32
     TaskHandle_t      task_;
