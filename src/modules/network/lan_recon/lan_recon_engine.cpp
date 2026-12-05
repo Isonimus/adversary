@@ -651,10 +651,13 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
             if (scope == LanProbeScope::TCP) {
                 strncpy(host.banner, local_banner, sizeof(host.banner) - 1);
                 host.banner[sizeof(host.banner) - 1] = '\0';
-            } else if (scope == LanProbeScope::UDP && local_name[0]) {
-                // SSDP friendly-name harvest (slice-0182). Name is a UDP-leg
-                // derived field; only touch it on a UDP probe, and only when
-                // we actually got one (silent hosts keep whatever was there).
+            }
+            // Name commit is scope-agnostic (slice-0202 / release-blocker A4):
+            // the TCP leg's NBNS-on-SMB auto-probe (slice-0188) harvests
+            // local_name too, and dropping it on the floor left Windows hosts
+            // without a name. First-wins across probes preserves higher-
+            // pedigree UDP names (SSDP/mDNS) against later TCP rescans.
+            if (shouldCommitProbeName(local_name, host.name)) {
                 strncpy(host.name, local_name, sizeof(host.name) - 1);
                 host.name[sizeof(host.name) - 1] = '\0';
             }

@@ -172,6 +172,20 @@ SsdpFollowupDecision decideSsdpHttpFollowup(const char* url,
  */
 bool parseHttpBanner(const char* resp, size_t resp_len, char* out, size_t out_len);
 
+/**
+ * Decide whether `probeHostAt`'s commit block should overwrite `host.name`.
+ * First-wins across probes: the first probe to yield a non-empty name sticks.
+ * Combined with the intra-probe SSDP > mDNS > NBNS harvest ordering, this
+ * keeps the highest-pedigree name across scopes (slice-0202, release-blocker
+ * A4). `local_name` may be null.
+ */
+inline bool shouldCommitProbeName(const char* local_name,
+                                  const char* prior_name) {
+    if (!local_name || local_name[0] == '\0') return false;
+    if (prior_name && prior_name[0] != '\0') return false;
+    return true;
+}
+
 #ifdef ESP32
 /**
  * Non-blocking TCP connect to (ip_be, port) with a bounded select() timeout. Closes the
