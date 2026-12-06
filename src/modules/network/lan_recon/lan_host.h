@@ -57,9 +57,14 @@ enum LanHostFlag : uint8_t {
     LAN_HOST_FLAG_SELF        = 1u << 1,
     LAN_HOST_FLAG_WHITELISTED = 1u << 2,
     /// Operator-chosen "Remove from session": the row is kept in the table (so a
-    /// later rediscovery still de-dupes by MAC), but hidden from the list and
-    /// selection path. Dedicated flag so LAN_HOST_FLAG_SELF keeps its original
-    /// "this is our own station" semantics without overload.
+    /// later ARP reply for the same MAC still de-dupes to the same slot rather
+    /// than growing a duplicate), but hidden from the list and selection path.
+    /// The flag persists for the full session lifetime: `upsertArp` on the
+    /// existing-host branch only refreshes `ip` + `last_seen_ms` and deliberately
+    /// does NOT clear HIDDEN, so continued ARP traffic from the same MAC keeps
+    /// the row hidden as the operator asked. Only `LanHostTable::clear` (fresh
+    /// scan / new SSID) resets it. Dedicated flag so LAN_HOST_FLAG_SELF keeps its
+    /// original "this is our own station" semantics without overload.
     LAN_HOST_FLAG_HIDDEN      = 1u << 3,
 };
 

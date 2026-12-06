@@ -345,11 +345,21 @@ void LanReconScreen::refreshFooter() {
     // under that budget: progress focus during sweep/probe (host count is already
     // visible as the list length), outcome focus once the sweep settles.
     char right[32];
-    const unsigned swept = (g_engine ? g_engine->swept() : 0u);
-    const unsigned total = (g_engine ? g_engine->sweepTotal() : 0u);
-    const unsigned hosts = static_cast<unsigned>(g_engine ? g_engine->hosts().size() : 0u);
-    const unsigned sat   = (g_engine ? g_engine->saturationDropped() : 0u);
-    LanReconState st = (g_engine ? g_engine->state() : LanReconState::IDLE);
+    unsigned swept = 0u;
+    unsigned total = 0u;
+    unsigned hosts = 0u;
+    unsigned sat   = 0u;
+    LanReconState st = LanReconState::IDLE;
+    if (g_engine) {
+        // slice-0212: take HostsLock around the table read. count_ is mutated by the
+        // worker's upsertArp on core 0 under the same lock; the UI reads it on core 1.
+        LanReconEngine::HostsLock lock(g_engine.get());
+        swept = g_engine->swept();
+        total = g_engine->sweepTotal();
+        hosts = static_cast<unsigned>(g_engine->hosts().size());
+        sat   = g_engine->saturationDropped();
+        st    = g_engine->state();
+    }
     if (g_linkLost) {
         // slice-0206 / C3: override all engine-state formats. The sweep is
         // stopped and the numbers it would show are stale.

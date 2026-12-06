@@ -8,10 +8,14 @@
 #include <cstring>
 
 #ifdef ESP32
+#include <esp_attr.h>
 #include <esp_err.h>
 #include <esp_wifi.h>
 #include <esp_wifi_types.h>
 #include "utils/log.h"
+#else
+// IRAM_ATTR is a no-op on the native build: no flash cache, no RX ISR context.
+#define IRAM_ATTR
 #endif
 
 namespace adversary {
@@ -38,7 +42,9 @@ constexpr uint16_t kArpOpReply = 0x0002;
 ///   +2 if QoS Data subtype (bit 3 of subtype set)
 ///   +4 if QoS Data + Order=1 (HT Control field)
 ///   +8 if Protected=1       (CCMP header carried after QoS, before body)
-inline int macHeaderLen(uint8_t fc0, uint8_t fc1) {
+// IRAM-resident: called from the IRAM-attributed rxTrampoline, so it must stay out
+// of flash to survive a cache-off window (SD/NVS write underway). slice-0212.
+inline int IRAM_ATTR macHeaderLen(uint8_t fc0, uint8_t fc1) {
     if (((fc0 >> 2) & 0x03) != 0x02) return -1;        // type must be Data
     int len = 24;
     if ((fc1 & 0x03) == 0x03) len += 6;                // ToDS && FromDS
@@ -57,7 +63,7 @@ LanSniffer::LanSniffer() = default;
 
 LanSniffer::~LanSniffer() { stop(); }
 
-int LanSniffer::detectArpBodyOffset(const uint8_t* frame, size_t len) {
+int IRAM_ATTR LanSniffer::detectArpBodyOffset(const uint8_t* frame, size_t len) {
     if (frame == nullptr || len < 24) return -1;
     // Do NOT short-circuit on the FC Protected flag: the ESP32 WiFi driver
     // delivers the body HW-decrypted but leaves the FC byte (and the CCMP
@@ -71,7 +77,7 @@ int LanSniffer::detectArpBodyOffset(const uint8_t* frame, size_t len) {
     return hlen;
 }
 
-void LanSniffer::push(const LanSniffArpEntry& e) {
+void IRAM_ATTR LanSniffer::push(const LanSniffArpEntry& e) {
     uint32_t h    = head_.load(std::memory_order_relaxed);
     uint32_t next = (h + 1) % kCapacity;
     if (next == tail_.load(std::memory_order_acquire)) {

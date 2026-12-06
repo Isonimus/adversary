@@ -320,7 +320,9 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
         ev.payload.lanHost.ip         = reply.reply_ip_be;
         ev.payload.lanHost.ports_mask = 0;
         ev.payload.lanHost.banner[0]  = '\0';
-        EventBus::getInstance().queue(ev);
+        if (!EventBus::getInstance().queue(ev)) {
+            LOG_W("LANENG", "event queue full, dropped LAN_HOST_DISCOVERED");
+        }
     }
 }
 
@@ -441,7 +443,9 @@ void LanReconEngine::publishHostUpdate(const LanHost& host) {
     strncpy(ev.payload.lanHost.banner, host.banner,
             sizeof(ev.payload.lanHost.banner) - 1);
     ev.payload.lanHost.banner[sizeof(ev.payload.lanHost.banner) - 1] = '\0';
-    EventBus::getInstance().queue(ev);
+    if (!EventBus::getInstance().queue(ev)) {
+        LOG_W("LANENG", "event queue full, dropped LAN_HOST_UPDATED");
+    }
 }
 
 void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
@@ -689,14 +693,23 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
 // consumes them is ESP32-only.
 bool LanReconEngine::requestTcpProbe(int index) {
     if (!running_.load()) return false;
-    if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return false;
+    {
+        // slice-0212: hosts_.size() is a cross-core read of count_ mutated under
+        // HostsLock by the worker's upsertArp. Scope the lock tight; the atomic
+        // compare_exchange below needs no lock.
+        HostsLock lock(this);
+        if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return false;
+    }
     int expected = -1;
     return probe_request_tcp_.compare_exchange_strong(expected, index);
 }
 
 bool LanReconEngine::requestUdpProbe(int index) {
     if (!running_.load()) return false;
-    if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return false;
+    {
+        HostsLock lock(this);
+        if (index < 0 || static_cast<size_t>(index) >= hosts_.size()) return false;
+    }
     int expected = -1;
     return probe_request_udp_.compare_exchange_strong(expected, index);
 }
