@@ -131,7 +131,11 @@ void WiFiScanner::deinit() {
     }
     
     stopScan();
-    m_networks.clear();
+    // Shrink via clearResults() so deinit() and the manual
+    // clearResults() entry point take the same reclaim path. Before
+    // slice-0216, deinit() cleared without shrink_to_fit, pinning the
+    // vector's capacity after a wardriving session exit.
+    clearResults();
     m_initialized = false;
     m_state = ScannerState::IDLE;
     
@@ -257,32 +261,38 @@ void WiFiScanner::processResults() {
         count = 0;
     }
     
-    m_networks.clear();
-    m_networks.reserve(count);
-    
+    // Reuse existing slots across scans. vector capacity and each slot's
+    // std::string ssid buffer stick around when resize shrinks, and
+    // assigning to a std::string reuses its heap allocation when the new
+    // value fits in capacity. push_back + default-construct would
+    // allocate fresh ssid storage every 1 Hz tick (slice-0216).
+    if (static_cast<size_t>(count) < m_networks.size()) {
+        m_networks.resize(count);
+    } else {
+        m_networks.reserve(count);
+        while (m_networks.size() < static_cast<size_t>(count)) {
+            m_networks.emplace_back();
+        }
+    }
+
     for (int i = 0; i < count; i++) {
-        NetworkInfo net;
-        
-        // Get SSID
+        NetworkInfo& net = m_networks[i];
+
         String ssid = WiFi.SSID(i);
         net.ssid = ssid.c_str();
         net.isHidden = (ssid.length() == 0);
-        
-        // Get BSSID
+
         uint8_t* bssid = WiFi.BSSID(i);
         if (bssid) {
             memcpy(net.bssid, bssid, 6);
         } else {
             memset(net.bssid, 0, 6);
         }
-        
-        // Get other info
+
         net.rssi = WiFi.RSSI(i);
         net.channel = WiFi.channel(i);
         net.security = authModeToSecurity(WiFi.encryptionType(i));
         net.lastSeen = millis();
-        
-        m_networks.push_back(net);
     }
     
     // Clean up scan results

@@ -94,10 +94,13 @@ void WardrivingScreen::hide() {
         manager.stopSession();
     }
     
-    // Free WiFiScanner's network results list — it can hold hundreds of APs in heap memory.
-    // Without this call, the vector persists until the next scan overwrites it,
-    // keeping RAM pinned after the screen is deleted.
-    WiFiScanner::getInstance().deinit();
+    // Free WiFiScanner's network results list. WardrivingManager::stopSession
+    // above already called scanner.clearResults(); this is belt-and-braces for
+    // the no-active-session path so the vector is shrunk regardless. We do NOT
+    // deinit() the scanner: init() is idempotent (wardriving_manager.cpp:123)
+    // and the next startSession re-inits anyway, so cycling m_initialized just
+    // adds a round-trip without reclaiming anything further (slice-0216).
+    WiFiScanner::getInstance().clearResults();
 }
 
 // ============================================================================
