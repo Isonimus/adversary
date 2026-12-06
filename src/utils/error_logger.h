@@ -9,6 +9,7 @@
  */
 
 #include <cstdio>
+#include "utils/serial_lock.h"
 
 #ifdef ESP32
 #include <SD.h>
@@ -35,17 +36,21 @@ inline void logError(const char* context, const char* message) {
     
     File logFile = SD.open(ERROR_LOG_PATH, FILE_APPEND);
     if (!logFile) {
+        adversary::log::SerialLogGuard _lock;
         Serial.printf("[Logger] Failed to open error log\n");
         return;
     }
-    
+
     // Format: [ERROR] context: message | heap=XXXXX
-    logFile.printf("[ERROR] %s: %s | heap=%lu\n", 
+    logFile.printf("[ERROR] %s: %s | heap=%lu\n",
                    context, message, ESP.getFreeHeap());
     logFile.close();
-    
+
     // Also print to serial if available
-    Serial.printf("[ERROR] %s: %s\n", context, message);
+    {
+        adversary::log::SerialLogGuard _lock;
+        Serial.printf("[ERROR] %s: %s\n", context, message);
+    }
 #else
     // Native build - just print
     printf("[ERROR] %s: %s\n", context, message);
@@ -68,11 +73,14 @@ inline void logWarning(const char* context, const char* message) {
         return;
     }
     
-    logFile.printf("[WARN] %s: %s | heap=%lu\n", 
+    logFile.printf("[WARN] %s: %s | heap=%lu\n",
                    context, message, ESP.getFreeHeap());
     logFile.close();
-    
-    Serial.printf("[WARN] %s: %s\n", context, message);
+
+    {
+        adversary::log::SerialLogGuard _lock;
+        Serial.printf("[WARN] %s: %s\n", context, message);
+    }
 #else
     printf("[WARN] %s: %s\n", context, message);
 #endif
@@ -95,11 +103,14 @@ inline void logErrorWithValue(const char* context, const char* message, long val
         return;
     }
     
-    logFile.printf("[ERROR] %s: %s (%ld) | heap=%lu\n", 
+    logFile.printf("[ERROR] %s: %s (%ld) | heap=%lu\n",
                    context, message, value, ESP.getFreeHeap());
     logFile.close();
-    
-    Serial.printf("[ERROR] %s: %s (%ld)\n", context, message, value);
+
+    {
+        adversary::log::SerialLogGuard _lock;
+        Serial.printf("[ERROR] %s: %s (%ld)\n", context, message, value);
+    }
 #else
     printf("[ERROR] %s: %s (%ld)\n", context, message, value);
 #endif

@@ -25,6 +25,7 @@
 #include <Arduino.h>
 #include <cstdio>
 #include "utils/error_logger.h"
+#include "utils/serial_lock.h"
 
 // Level ordinals, ascending verbosity. A build sets ADV_LOG_LEVEL to one of these.
 #define ADV_LOG_NONE  0
@@ -46,7 +47,8 @@
   #ifdef NATIVE_BUILD
     // No SD on native: print the same line the device logs, to the captured Serial.
     #define LOG_E(tag, fmt, ...) \
-        do { Serial.printf("[ERROR] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
+        do { ::adversary::log::SerialLogGuard _advLogLock; \
+             Serial.printf("[ERROR] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
   #else
     #define LOG_E(tag, fmt, ...)                                               \
         do {                                                                   \
@@ -61,21 +63,24 @@
 
 #if ADV_LOG_LEVEL >= ADV_LOG_WARN
   #define LOG_W(tag, fmt, ...) \
-      do { Serial.printf("[WARN] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
+      do { ::adversary::log::SerialLogGuard _advLogLock; \
+           Serial.printf("[WARN] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
 #else
   #define LOG_W(tag, fmt, ...) do {} while (0)
 #endif
 
 #if ADV_LOG_LEVEL >= ADV_LOG_INFO
   #define LOG_I(tag, fmt, ...) \
-      do { Serial.printf("[INFO] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
+      do { ::adversary::log::SerialLogGuard _advLogLock; \
+           Serial.printf("[INFO] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
 #else
   #define LOG_I(tag, fmt, ...) do {} while (0)
 #endif
 
 #if ADV_LOG_LEVEL >= ADV_LOG_DEBUG
   #define LOG_D(tag, fmt, ...) \
-      do { Serial.printf("[DEBUG] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
+      do { ::adversary::log::SerialLogGuard _advLogLock; \
+           Serial.printf("[DEBUG] " tag ": " fmt "\n", ##__VA_ARGS__); } while (0)
 #else
   #define LOG_D(tag, fmt, ...) do {} while (0)
 #endif
