@@ -2,10 +2,10 @@
 id: '0176'
 title: "LAN recon Phase 1: STA-join, L2 probes, scanner-list UI"
 type: architecture
-status: accepted
+status: superseded
 date: 2026-11-30
 supersedes: []
-superseded_by: []
+superseded_by: ['0214']
 ---
 
 ## Context

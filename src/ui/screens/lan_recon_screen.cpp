@@ -431,6 +431,10 @@ void LanReconScreen::drawList(Canvas& canvas) {
         else if (!g_engineStarted)             msg = "associating ...";
         else if (st == LanReconState::DONE)   msg = "sweep done, 0 hosts";
         canvas.print(msg);
+        // slice-0213: scope caveat. The sweep is ARP on the local /24, so IPv6-only
+        // hosts never show up. Without this line a sparse LAN reads as clean.
+        canvas.setCursor(20, startY + 56);
+        canvas.print("ARP /24 IPv4 only");
         return;
     }
 
@@ -583,11 +587,15 @@ void LanReconScreen::setupActionMenu(const LanHost& host) {
         }
     }
     if (whitelisted) {
-        actionMenu_.addItem('W', "Remove from whitelist", true);
+        // "Delete" per CLAUDE.md destructive-verb table: whitelist entries are stored
+        // on SD, so removal destroys a stored item (slice-0213).
+        actionMenu_.addItem('W', "Delete from whitelist", true);
     } else {
         actionMenu_.addItem('W', "Add to whitelist", true);
     }
-    actionMenu_.addItem('X', "Remove from session", true);
+    // "Hide" per slice-0213: the row stays in the table and the MAC still de-dupes
+    // on rediscovery; only the list visibility and selection path are affected.
+    actionMenu_.addItem('X', "Hide from list", true);
 
     actionMenu_.setOnAction([this](char a) { handleAction(a); });
     actionMenu_.setOnDismiss([this]() { needsRedraw_ = true; });
