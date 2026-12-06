@@ -26,7 +26,7 @@ public:
     void show() override;
     void hide() override;
     bool isVisible() const override { return active_; }
-    void update() override {}
+    void update() override;
     void render(Canvas& canvas) override;
     void requestRedraw() override { needsRedraw_ = true; }
     bool handleInput(char key) override;

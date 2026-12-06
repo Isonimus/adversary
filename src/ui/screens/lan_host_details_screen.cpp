@@ -97,6 +97,16 @@ void LanHostDetailsScreen::show() {
         });
 }
 
+void LanHostDetailsScreen::update() {
+#ifdef ESP32
+    // slice-0210 / final-pass: keep the slice-0206 link-health poll running
+    // while the operator is on this screen, so a mid-drill-down AP reboot
+    // still stops the engine. Without this, `t` / `u` fire against a dead
+    // session and the probe silently reports "(no open ports)".
+    LanReconScreen::pollLinkHealth(millis());
+#endif
+}
+
 void LanHostDetailsScreen::hide() {
     active_ = false;
     if (updatedSub_) {

@@ -84,6 +84,15 @@ public:
     static ProbeRequestResult requestUdpProbeByMac(const uint8_t mac[6]);
 
     /**
+     * Run the slice-0206 STA link-health poll on the current LAN recon session.
+     * Debounced; on sustained non-connected the engine is stopped and `g_linkLost`
+     * is set. Called from `LanReconScreen::update()` (list) AND from
+     * `LanHostDetailsScreen::update()` (details) so the invariant holds across
+     * drill-down (slice-0210 / final-pass).
+     */
+    static void pollLinkHealth(uint32_t now_ms);
+
+    /**
      * Copy the current record for the host with this MAC into `out`. Returns
      * true on success, false if the session is gone or the MAC is not in the
      * host table. Takes the hosts lock internally so the read is coherent.

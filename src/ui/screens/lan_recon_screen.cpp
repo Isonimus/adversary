@@ -113,6 +113,29 @@ LanReconScreen::ProbeRequestResult LanReconScreen::requestUdpProbeByMac(const ui
                                           : ProbeRequestResult::Busy;
 }
 
+void LanReconScreen::pollLinkHealth(uint32_t now_ms) {
+#ifdef ESP32
+    // slice-0210: the slice-0206 body lifted intact. Both the list screen and
+    // the details screen call this so a mid-drill-down link loss still stops
+    // the engine and flips g_linkLost. Callers handle their own redraw policy
+    // (list redraws; details lets the next action toast surface it).
+    if (!g_engineStarted || g_linkLost) return;
+    bool connected = (WiFi.status() == WL_CONNECTED &&
+                      WiFi.localIP() != IPAddress(0, 0, 0, 0));
+    if (connected) {
+        g_linkLostSince = 0;
+        return;
+    }
+    if (g_linkLostSince == 0) g_linkLostSince = now_ms;
+    if (now_ms - g_linkLostSince > LINK_LOST_DEBOUNCE_MS) {
+        if (g_engine) g_engine->stop();
+        g_linkLost = true;
+    }
+#else
+    (void)now_ms;
+#endif
+}
+
 bool LanReconScreen::readHostByMac(const uint8_t mac[6], LanHost& out) {
     if (!g_engine) return false;
     LanReconEngine::HostsLock lock(g_engine.get());
@@ -292,25 +315,11 @@ void LanReconScreen::update() {
         }
     }
 
-    // slice-0206 / C3: once the engine is running, keep watching the STA link.
-    // If the AP reboots, the client is kicked, or the STA roams, probes run
-    // against torn-down sockets forever and the UI freezes mid "SWEEP x/y".
-    // Debounce a single bad sample; sustained loss stops the engine and
-    // surfaces "LINK LOST" through the footer (handled in refreshFooter).
-    if (g_engineStarted && !g_linkLost) {
-        bool connected = (WiFi.status() == WL_CONNECTED &&
-                          WiFi.localIP() != IPAddress(0, 0, 0, 0));
-        if (connected) {
-            g_linkLostSince = 0;
-        } else {
-            if (g_linkLostSince == 0) g_linkLostSince = now;
-            if (now - g_linkLostSince > LINK_LOST_DEBOUNCE_MS) {
-                if (g_engine) g_engine->stop();
-                g_linkLost = true;
-                needsRedraw_ = true;
-            }
-        }
-    }
+    // slice-0206 + slice-0210: watch the STA link. Extracted to a static so the
+    // details screen can call it too; without that cover, link-loss during
+    // drill-down goes undetected until the operator backs out.
+    pollLinkHealth(now);
+    if (g_linkLost) needsRedraw_ = true;
 
     // Tighten the redraw cadence while a probe is in flight so "probing..." updates
     // feel live; fall back to the slower idle tick once the engine is DONE/SWEEPING.
