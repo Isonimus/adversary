@@ -91,6 +91,10 @@ void LanReconScreen::setPendingTarget(const LanReconTarget& t) { g_pending = t; 
 // "scanning X..." when nothing is scanning.
 LanReconScreen::ProbeRequestResult LanReconScreen::requestTcpProbeByMac(const uint8_t mac[6]) {
     if (!g_engine) return ProbeRequestResult::SessionEnded;
+    // slice-0211: engine's requestTcpProbe returns false both for !running_
+    // (session is over) and for a busy slot. Without the running() pre-check
+    // the operator sees "probe busy" after a link-loss stop, which is a lie.
+    if (!g_engine->running()) return ProbeRequestResult::SessionEnded;
     int idx;
     {
         LanReconEngine::HostsLock lock(g_engine.get());
@@ -103,6 +107,7 @@ LanReconScreen::ProbeRequestResult LanReconScreen::requestTcpProbeByMac(const ui
 
 LanReconScreen::ProbeRequestResult LanReconScreen::requestUdpProbeByMac(const uint8_t mac[6]) {
     if (!g_engine) return ProbeRequestResult::SessionEnded;
+    if (!g_engine->running()) return ProbeRequestResult::SessionEnded;
     int idx;
     {
         LanReconEngine::HostsLock lock(g_engine.get());
