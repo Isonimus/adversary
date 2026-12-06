@@ -56,9 +56,17 @@ bool WiFiConnection::connect(const char* ssid, const char* password,
     // 1. Disable promiscuous mode (leftover from attacks/sniffer)
     esp_wifi_set_promiscuous(false);
     
-    // 2. Force disconnect and clear config to reset internal state machine
-    WiFi.disconnect(true); 
-    delay(100); 
+    // 2. Force disconnect and clear config to reset internal state machine.
+    //    Guard with getMode() so we skip the call on an uninit'd stack: scanner
+    //    exits via WiFi.mode(WIFI_OFF), so the first LAN recon / Evil Twin /
+    //    Karma connect() after it hits an uninit'd driver and Arduino-ESP32's
+    //    STA.cpp:530 logs [E] disconnect(): ESP_ERR_WIFI_NOT_INIT. Nothing to
+    //    reset when the stack is down; WiFi.mode(WIFI_STA) + WiFi.begin below
+    //    will bring it up fresh. Mirrors WiFiConnection::disconnect() (slice-0215).
+    if (WiFi.getMode() != WIFI_MODE_NULL) {
+        WiFi.disconnect(true);
+        delay(100);
+    }
 
     // Ensure WiFi is in STA mode (or STA+AP if already in AP mode)
     wifi_mode_t currentMode = WiFi.getMode();

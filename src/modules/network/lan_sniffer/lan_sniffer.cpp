@@ -172,12 +172,23 @@ void LanSniffer::stop() {
     // mode or the cb still registered while we flip active_=false, which would
     // mask a real bug behind the next start()'s misleading error. We cannot
     // meaningfully retry during shutdown, but the log line is the only trail.
+    //
+    // ESP_ERR_WIFI_NOT_INIT is treated as a benign no-op (slice-0215): the only
+    // path that triggers it is an upstream WiFi deinit tearing the radio down
+    // before our hide() runs (observed on the second LAN recon session of a
+    // boot). The cb pointer and promiscuous bit have no state to clear on a
+    // dead driver. Any other failure code still logs LOG_W so a real teardown
+    // bug stays visible.
     esp_err_t rc_cb = esp_wifi_set_promiscuous_rx_cb(nullptr);
-    if (rc_cb != ESP_OK) {
+    if (rc_cb == ESP_ERR_WIFI_NOT_INIT) {
+        LOG_D("LAN_SNIFF", "stop: set_rx_cb(nullptr) on deinit'd driver (benign)");
+    } else if (rc_cb != ESP_OK) {
         LOG_W("LAN_SNIFF", "stop: set_rx_cb(nullptr) failed: %d", static_cast<int>(rc_cb));
     }
     esp_err_t rc_pr = esp_wifi_set_promiscuous(false);
-    if (rc_pr != ESP_OK) {
+    if (rc_pr == ESP_ERR_WIFI_NOT_INIT) {
+        LOG_D("LAN_SNIFF", "stop: set_promiscuous(false) on deinit'd driver (benign)");
+    } else if (rc_pr != ESP_OK) {
         LOG_W("LAN_SNIFF", "stop: set_promiscuous(false) failed: %d", static_cast<int>(rc_pr));
     }
     uint32_t d = dropped_.load();
