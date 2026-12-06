@@ -25,17 +25,20 @@ listed here, that is drift — investigate before trusting the build.
   below predates the latest release tag, so a release can't be cut on an unverified
   snapshot (slice-0080). Keeping this stamp current on every release keeps the gate green.
 
-Last verified: 2026-11-27: native 1214/1214, cardputer + m5stick builds SUCCESS.
-Re-resolved all three envs for the v0.12.0 release cut (first release to drop
-the `-alpha` suffix: 0.x still signals pre-1.0, the suffix was redundant). The owned
-Isonimus/esp32-arduino-adv-libs v0.1.1 drop-in URL is unchanged, and the pinned
-ZIP SHA256 in `scripts/build-zip-checksums.json` still matches; its package manifest
-reports the version string as `5.5.1+sha.8410210c9a0` (same upstream ESP-IDF commit,
-same `ieee80211_raw_frame_sanity_check` WEAK overlay). Library trees in all three
-envs are identical to the prior v0.11.0 snapshot (zero drift). Native count moved
-1162 to 1214 over the 0.11.0 to 0.12.0 cycle: +12 for slice-0173's shared handshake
-quality helper, the remainder across the storage-view and dashboard-embed work
-plus incidental coverage.
+Last verified: 2026-12-06: native 1455/1455, cardputer + m5stick builds SUCCESS.
+Re-resolved all three envs for the v0.13.0 release cut (LAN recon hardening:
+slices 0198-0211 close the five A-blockers and five C-blockers from the
+2026-12-05 adversarial pre-ship review plus the three final-pass findings
+on 2026-12-06). The owned Isonimus/esp32-arduino-adv-libs v0.1.1 drop-in URL
+is unchanged, and the pinned ZIP SHA256 in `scripts/build-zip-checksums.json`
+still matches; its package manifest reports the version string as
+`5.5.1+sha.8410210c9a0` (same upstream ESP-IDF commit, same
+`ieee80211_raw_frame_sanity_check` WEAK overlay). Library trees in all three
+envs are identical to the prior v0.12.0 snapshot (zero drift). Native count
+moved 1214 to 1455 over the 0.12.0 to 0.13.0 cycle: +2 for slice-0205's host
+table saturation cases, +4 for slice-0208's whitelist codec hardening, the
+remainder across incidental LAN recon parser and probe coverage added
+through the review cycle.
 
 Note on the shared package cache: `pio pkg list -e native` can report
 `framework-arduinoespressif32 @ 3.3.7` because resolving the host `native` platform pings

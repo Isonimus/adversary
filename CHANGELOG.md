@@ -7,6 +7,24 @@ releases, this can be replaced by a git-tag-generated changelog.
 ---
 
 
+## 2026-12-06 (v0.13.0)
+
+Codename: **KNOWING THE WIRE**. LAN recon stops lying about the wire it is on. A 2026-12-05 adversarial pre-ship review turned up ten release-blockers (five A-grade parsers / lifecycle, five C-grade observability / fail-loud); a 2026-12-06 final pass turned up three more. All thirteen closed in slices 0198-0211, with the fail-loud invariants of CLAUDE.md now actually enforced on the LAN recon surface.
+
+- **/24 clamp on sweep scope.** Picking a gateway on a /16 no longer fans out 65k ARP probes and sits there forever: the sweep clamps to the self IP's /24, and the footer reflects the clamped target. (slice-0199)
+- **Host table saturation is visible.** The 64-slot cap stays (the pinned rationale in `lan_host.h` refuses a 254-slot inline buffer under WiFi-stack contiguous-heap pressure), but dropped ARP replies past the cap now count: footer reads `DONE 64h +Ndrop`, log emits `sat=N`, so "scan complete" cannot silently mean "scan was capped". (slice-0205)
+- **STA disconnect mid-scan surfaces as LINK LOST.** A screen-level debounced `WiFi.status()` poll stops the engine when the AP power-cycles or the client is kicked; the footer flips to `LINK LOST`, the empty list reads `connection lost`, and already-captured hosts stay browsable. The poll covers both the list screen and the details screen, so a drill-down during a link drop still detects it. (slice-0206, slice-0210)
+- **Details-screen probe toasts tell the truth.** `t` / `u` on a host now returns a four-state result: `scanning TCP... / scanning UDP...` on accept, `probe busy` on single-slot contention, `session ended` on a stopped engine, `host gone` on a MAC no longer in the table. No more "scanning" toast with no scan behind it. (slice-0207, slice-0211)
+- **Whitelist refuses to overwrite a corrupt file.** `loadWhitelistForSsid` now distinguishes `Absent` (safe to start fresh) from `TooLarge` / `ReadError` / `ParseError` (refuse to overwrite); the next `W` toggle toasts `whitelist corrupt` instead of silently flattening a real file. The codec itself is fail-loud too: malformed MAC entries abort the parse rather than silently shrinking the list, and `serializeWhitelist` catches ArduinoJson truncation up front via `measureJson`. (slice-0208)
+- **Peer-supplied text is sanitized at ingest.** Banners, UPnP names, and NBNS / mDNS names strip control bytes before reaching the UI, so a hostile responder cannot corrupt the on-device render. SSDP SSRF is pinned to the UDP sender, NBNS is committed in TCP scope, and UPnP XML misses preserve the prior name rather than clobbering it with empty bytes. (slice-0200, slice-0202, slice-0203, slice-0204)
+- **mDNS service-type fallback.** `_services._dns-sd._udp` enumeration gets a name where the direct query missed. (slice-0198)
+- **LAN recon engine no longer frees itself from under a slow-peer worker.** When `stop()`'s cancel budget expires with the worker still blocked on a slow-drip HTTP socket, the engine is leaked rather than deleted; the task unwinds via `vTaskDelete` instead of writing through freed memory. Slice-0201 closed the FreeRTOS semaphore-abort case; this closes the broader object-lifetime UAF the same trigger produced. (slice-0201, slice-0209)
+
+Internal: native suite moved 1214 to 1455 over the 0.12.0 to 0.13.0 cycle: +2 for slice-0205's host-table saturation cases, +4 for slice-0208's whitelist codec hardening, the remainder across incidental LAN recon parser and probe coverage added through the review cycle. The 2026-12-01 WiFi-stack init-floor measurement (post-WiFi-init largest contiguous ~43 KB on both targets) is pinned in CLAUDE.md as the operational ceiling for anything that needs a >40 KB contiguous allocation.
+
+Known gap, parked to v0.14.0: the ARP sniffer does not filter on BSSID / ToDS / addr3, and `ingestArpReply` does not check SPA-in-subnet. A neighbor on the same channel can seed the host table with chosen MAC/IP pairs; subsequent probes then target the attacker-chosen IP. This is a protocol-level defense (not a code-path bug) and warrants its own slice; the /24 clamp (slice-0199) bounds the fan-out and the visible saturation counter (slice-0205) makes a spoof-fillup observable.
+
+
 ## 2026-11-27 (v0.12.0)
 
 Codename: **DISCOVERABILITY / SETUP**. Smoothing the install experience for first-time testers: the dashboard now ships inside the firmware image, the SD file tree is legible on the device, the dashboard login is form-based, and a batch of polish closes paper-cuts a tester notices in the first ten minutes.
