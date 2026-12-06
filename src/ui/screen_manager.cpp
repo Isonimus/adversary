@@ -5,6 +5,7 @@
 
 #include "screen_manager.h"
 #include "components/toast_manager.h"
+#include "nimble_release_oracle.h"
 
 #ifdef ESP32
 #include "utils/log.h"
@@ -53,12 +54,13 @@ bool ScreenManager::setActiveScreen(ScreenId id, bool suppressShow) {
                 delete activeScreen_;
             }
         }
+        ui::runNimbleReleaseOracle(ScreenId::MENU);
         activeScreen_ = nullptr;
         activeScreenId_ = ScreenId::MENU;
         ownsActiveScreen_ = false;
         return true;
     }
-    
+
     // Check factory registry first (lazy-loaded screens)
     auto factIt = factories_.find(id);
     if (factIt != factories_.end()) {
@@ -69,6 +71,7 @@ bool ScreenManager::setActiveScreen(ScreenId id, bool suppressShow) {
                 delete activeScreen_;
             }
         }
+        ui::runNimbleReleaseOracle(id);
         // Create new screen via factory
         activeScreen_ = factIt->second();
         activeScreenId_ = id;
@@ -100,7 +103,8 @@ bool ScreenManager::setActiveScreen(ScreenId id, bool suppressShow) {
             delete activeScreen_;
         }
     }
-    
+    ui::runNimbleReleaseOracle(id);
+
     // Activate new screen (not owned)
     activeScreen_ = it->second;
     activeScreenId_ = id;
@@ -171,6 +175,7 @@ void ScreenManager::returnToMenu() {
             delete activeScreen_;
         }
     }
+    ui::runNimbleReleaseOracle(ScreenId::MENU);
     activeScreen_ = nullptr;
     activeScreenId_ = ScreenId::MENU;
     ownsActiveScreen_ = false;
