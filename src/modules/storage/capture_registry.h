@@ -989,7 +989,12 @@ inline bool CaptureRegistry::setCrackedPassword(const uint8_t bssid[6],
         }
     }
     if (!summary) {
-        LOG_W("CAPREG", "Cracked result unmatched: %s", ssid);
+        // A cracked result for an SSID we no longer have locally (capture
+        // deleted or uploaded from another device). Informational: the sync
+        // path's job is to update what we have, not to flag what we don't.
+        // Demoted W->D 2026-12-06 after a batch of these shouted over a
+        // successful refresh (slice-0218 boyscout).
+        LOG_D("CAPREG", "Cracked result unmatched (no local capture): %s", ssid);
         return false;
     }
 

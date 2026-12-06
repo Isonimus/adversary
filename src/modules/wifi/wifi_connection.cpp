@@ -297,11 +297,56 @@ void WiFiConnection::autoConnect() {
         LOG_I("WIFICONN", "No saved credentials for auto-connect");
         return;
     }
-    
-    // Auto-connect to the last successful network
+
+    // Pre-scan to find which saved SSIDs are actually in range; without
+    // this we would blindly pick creds.back() and hit NO_AP_FOUND when
+    // the operator last associated at a different location (slice-0218).
+    // Keep the scan synchronous: callers (captures_screen sync flows)
+    // already wait up to 10 s for the connect to establish, so a 2-3 s
+    // scan budget is well-shaped for the flow.
+    if (WiFi.getMode() == WIFI_MODE_NULL) {
+        WiFi.mode(WIFI_STA);
+    }
+    int16_t count = WiFi.scanNetworks(/*async=*/false, /*show_hidden=*/true);
+
+    const WiFiCredential* chosen = nullptr;
+    int8_t  chosenRssi = INT8_MIN;
+
+    if (count < 0) {
+        LOG_W("WIFICONN", "Pre-scan failed (%d); falling back to last-saved",
+              static_cast<int>(count));
+    } else {
+        for (int i = 0; i < count; i++) {
+            String ssid = WiFi.SSID(i);
+            if (ssid.length() == 0) continue;
+            int8_t rssi = static_cast<int8_t>(WiFi.RSSI(i));
+            for (const auto& c : creds) {
+                if (strcmp(c.ssid, ssid.c_str()) == 0) {
+                    if (chosen == nullptr || rssi > chosenRssi) {
+                        chosen = &c;
+                        chosenRssi = rssi;
+                    }
+                    break;
+                }
+            }
+        }
+        WiFi.scanDelete();
+    }
+
+    if (chosen != nullptr) {
+        LOG_I("WIFICONN", "Auto-connecting to %s (RSSI %d, picked from pre-scan)",
+              chosen->ssid, static_cast<int>(chosenRssi));
+        connect(chosen->ssid, chosen->password, 0, false);
+        return;
+    }
+
+    // No reachable saved SSID. Preserve prior behaviour: try the last-
+    // saved one. Likely to fail with NO_AP_FOUND but it is the honest
+    // "no better option" attempt; the caller's 10 s wait + failure
+    // toast still surfaces the result to the operator.
     const auto& last = creds.back();
-    LOG_I("WIFICONN", "Auto-connecting to %s", last.ssid);
-    connect(last.ssid, last.password, 0, false);  // Don't re-save
+    LOG_I("WIFICONN", "No saved SSID in scan; falling back to %s", last.ssid);
+    connect(last.ssid, last.password, 0, false);
 #endif
 }
 

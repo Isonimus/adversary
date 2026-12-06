@@ -249,11 +249,22 @@ int PwncrackService::fetchCrackedResults(bool quiet) {
     int httpCode = http.GET();
     if (httpCode != HTTP_CODE_OK) {
         // errorToString() only maps NEGATIVE HTTPClient codes; for a positive
-        // HTTP status (404/403/...) it returns "" — hence the earlier blank log.
-        // Always print the numeric code so the real cause is visible.
-        LOG_E("PWNCRACK", "results fetch failed: HTTP %d (%s)",
-              httpCode,
-              httpCode < 0 ? http.errorToString(httpCode).c_str() : "server status");
+        // HTTP status (404/403/...) it returns "" so we print the code too.
+        // Cloudflare's 5xx family are server-side transients, not device bugs;
+        // name them so the operator knows a retry later is the right move
+        // rather than hunting a local fault. 522 = CF origin timeout, 520 =
+        // CF unknown-origin-error, 523 = CF origin unreachable (slice-0218).
+        if (httpCode < 0) {
+            LOG_E("PWNCRACK", "results fetch failed: HTTP %d (%s)",
+                  httpCode, http.errorToString(httpCode).c_str());
+        } else if (httpCode == 520 || httpCode == 522 || httpCode == 523) {
+            LOG_E("PWNCRACK", "results fetch failed: HTTP %d "
+                  "(pwncrack.org unavailable, Cloudflare %d - retry later)",
+                  httpCode, httpCode);
+        } else {
+            LOG_E("PWNCRACK", "results fetch failed: HTTP %d (server status)",
+                  httpCode);
+        }
         http.end();
         // 404 = no potfile for this key yet (nothing cracked). Benign, not an
         // error — don't shout, matching the "no results" wording used below.
