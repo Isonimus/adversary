@@ -15,6 +15,7 @@
 #include "core/event_data.h"
 #include "modules/network/lan_recon/lan_whitelist_sd.h"
 #include "modules/wifi/wifi_connection.h"
+#include "utils/log.h"
 
 #ifdef ESP32
 #include <Arduino.h>
@@ -50,7 +51,19 @@ uint32_t                        g_showStartMs   = 0;
 
 void clearSession() {
     if (g_engine && g_engineStarted) g_engine->stop();
-    g_engine.reset();
+    // slice-0209 / final-pass: stop() may time out with the worker still
+    // running on a stuck socket; its `this` still points into our storage.
+    // Deleting now frees memory the worker's next access would touch (UAF).
+    // Leak the engine object instead; the task unwinds via vTaskDelete in
+    // taskTrampoline. slice-0201's ~100 B semaphore leak grows to a KB-scale
+    // engine leak, bounded by operator action per session.
+    if (g_engine && g_engine->leaked()) {
+        LOG_E("LANRECON", "clearSession: engine leaked (task alive); "
+                          "releasing without delete");
+        (void)g_engine.release();
+    } else {
+        g_engine.reset();
+    }
     g_sessionTarget.valid = false;
     g_engineStarted = false;
     g_connectKicked = false;

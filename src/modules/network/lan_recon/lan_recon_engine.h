@@ -142,6 +142,18 @@ public:
     /// was in fact capped (slice-0205 / release-blocker C2).
     uint32_t saturationDropped() const { return sat_dropped_; }
 
+    /// True when `stop()` timed out with the worker still running. The owner
+    /// must then leak the engine object (release without delete); freeing it
+    /// would UAF through the still-running worker's `this` (slice-0209).
+    bool leaked() const { return leaked_.load(); }
+
+    /// True when `start()` succeeded and the worker has not exited. UI-side
+    /// helpers read this to distinguish "engine stopped (session ended)"
+    /// from "probe slot busy", both of which `requestTcpProbe` /
+    /// `requestUdpProbe` currently collapse into a `false` return
+    /// (slice-0211 / final-pass finding).
+    bool running() const { return running_.load(); }
+
 private:
 #ifdef ESP32
     static void taskTrampoline(void* arg);
