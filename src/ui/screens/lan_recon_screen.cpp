@@ -72,25 +72,32 @@ constexpr uint32_t LINK_LOST_DEBOUNCE_MS = 1500;
 
 void LanReconScreen::setPendingTarget(const LanReconTarget& t) { g_pending = t; }
 
-void LanReconScreen::requestTcpProbeByMac(const uint8_t mac[6]) {
-    // Called from the host-details screen's `T: Scan TCP` footer binding so the operator
-    // does not need to back out to the LAN recon list to re-run a scan. Looks up by MAC
-    // (IP can be stale under DHCP; MAC is the stable key the engine uses) and enqueues
-    // a single-slot TCP probe request. Silent no-op if the session is gone or the MAC
-    // is not present; the caller shows the toast.
-    if (!g_engine) return;
-    LanReconEngine::HostsLock lock(g_engine.get());
-    int idx = g_engine->hosts().findByMac(mac);
-    if (idx < 0) return;
-    g_engine->requestTcpProbe(idx);
+// slice-0207 / C4: the details screen can outlive the engine session and can hold a
+// MAC that has since fallen off the host table. Return the specific rejection so the
+// caller can toast "session ended" / "host gone" / "probe busy" instead of lying with
+// "scanning X..." when nothing is scanning.
+LanReconScreen::ProbeRequestResult LanReconScreen::requestTcpProbeByMac(const uint8_t mac[6]) {
+    if (!g_engine) return ProbeRequestResult::SessionEnded;
+    int idx;
+    {
+        LanReconEngine::HostsLock lock(g_engine.get());
+        idx = g_engine->hosts().findByMac(mac);
+    }
+    if (idx < 0) return ProbeRequestResult::HostGone;
+    return g_engine->requestTcpProbe(idx) ? ProbeRequestResult::Started
+                                          : ProbeRequestResult::Busy;
 }
 
-void LanReconScreen::requestUdpProbeByMac(const uint8_t mac[6]) {
-    if (!g_engine) return;
-    LanReconEngine::HostsLock lock(g_engine.get());
-    int idx = g_engine->hosts().findByMac(mac);
-    if (idx < 0) return;
-    g_engine->requestUdpProbe(idx);
+LanReconScreen::ProbeRequestResult LanReconScreen::requestUdpProbeByMac(const uint8_t mac[6]) {
+    if (!g_engine) return ProbeRequestResult::SessionEnded;
+    int idx;
+    {
+        LanReconEngine::HostsLock lock(g_engine.get());
+        idx = g_engine->hosts().findByMac(mac);
+    }
+    if (idx < 0) return ProbeRequestResult::HostGone;
+    return g_engine->requestUdpProbe(idx) ? ProbeRequestResult::Started
+                                          : ProbeRequestResult::Busy;
 }
 
 bool LanReconScreen::readHostByMac(const uint8_t mac[6], LanHost& out) {

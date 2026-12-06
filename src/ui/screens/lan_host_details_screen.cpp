@@ -217,17 +217,33 @@ bool LanHostDetailsScreen::handleInput(char key) {
             scrollModel_.moveDown();
             needsRedraw_ = true;
             return true;
-        case 't': case 'T':
-            // Re-run the TCP probe against this host without backing out to the LAN recon
-            // list. The details view keeps showing the snapshot taken at drill-down; the
-            // operator presses ESC to return and see the fresh result.
-            LanReconScreen::requestTcpProbeByMac(host_.mac);
-            ToastManager::getInstance().show("scanning TCP...");
+        case 't': case 'T': {
+            // slice-0207 / C4: toast the real outcome. Previously this unconditionally
+            // showed "scanning TCP..." even when the engine was gone, the MAC had fallen
+            // off the host table, or the single-slot already held a pending probe.
+            const auto r = LanReconScreen::requestTcpProbeByMac(host_.mac);
+            const char* msg = nullptr;
+            switch (r) {
+                case LanReconScreen::ProbeRequestResult::Started:      msg = "scanning TCP..."; break;
+                case LanReconScreen::ProbeRequestResult::Busy:         msg = "probe busy";      break;
+                case LanReconScreen::ProbeRequestResult::SessionEnded: msg = "session ended";   break;
+                case LanReconScreen::ProbeRequestResult::HostGone:     msg = "host gone";       break;
+            }
+            ToastManager::getInstance().show(msg);
             return true;
-        case 'u': case 'U':
-            LanReconScreen::requestUdpProbeByMac(host_.mac);
-            ToastManager::getInstance().show("scanning UDP...");
+        }
+        case 'u': case 'U': {
+            const auto r = LanReconScreen::requestUdpProbeByMac(host_.mac);
+            const char* msg = nullptr;
+            switch (r) {
+                case LanReconScreen::ProbeRequestResult::Started:      msg = "scanning UDP..."; break;
+                case LanReconScreen::ProbeRequestResult::Busy:         msg = "probe busy";      break;
+                case LanReconScreen::ProbeRequestResult::SessionEnded: msg = "session ended";   break;
+                case LanReconScreen::ProbeRequestResult::HostGone:     msg = "host gone";       break;
+            }
+            ToastManager::getInstance().show(msg);
             return true;
+        }
         case '`':
             shouldExit_ = true;
             return true;

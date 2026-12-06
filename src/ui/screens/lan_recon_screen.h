@@ -61,13 +61,27 @@ public:
     static void setPendingTarget(const LanReconTarget& t);
 
     /**
+     * Four-state outcome of a by-MAC probe request from the host-details screen.
+     * slice-0207 / C4: the details screen can outlive the engine session and can
+     * hold a MAC that is no longer in the host table; both are distinct from the
+     * single-slot "already pending" rejection and surface as different toasts.
+     */
+    enum class ProbeRequestResult : uint8_t {
+        Started,       // request enqueued; show "scanning X..."
+        Busy,          // single-slot already holds a pending index
+        SessionEnded,  // g_engine is null; details screen outlived the session
+        HostGone,      // engine is live but the MAC is not in the host table
+    };
+
+    /**
      * Enqueue a TCP or UDP port-probe against the host with this MAC, if the current
      * LAN recon session still owns it. Called from the host-details screen's
      * `T: Scan TCP` / `U: Scan UDP` footer bindings so it does not need direct access
-     * to the engine. Silent no-op if the session is gone or the MAC is unknown.
+     * to the engine. Returns the rejection cause when the request did not start so
+     * the caller can toast a truthful reason (slice-0207 / C4).
      */
-    static void requestTcpProbeByMac(const uint8_t mac[6]);
-    static void requestUdpProbeByMac(const uint8_t mac[6]);
+    static ProbeRequestResult requestTcpProbeByMac(const uint8_t mac[6]);
+    static ProbeRequestResult requestUdpProbeByMac(const uint8_t mac[6]);
 
     /**
      * Copy the current record for the host with this MAC into `out`. Returns
