@@ -265,13 +265,22 @@ void SystemManager::logResetReason() {
     LOG_I("BOOT", "Crash logged to /adversary/logs/crash.log");
 }
 
-void SystemManager::prepareForMemoryIntensiveTask(bool purgeCanvas, bool keepWifiUp) {
-    // Adaptive purge: a caller may keep the canvas resident (purgeCanvas=false)
-    // for live UI, but if the largest contiguous block is already too small for
-    // a TLS handshake, free the 64800-byte canvas anyway — otherwise mbedTLS
-    // fails with -32512 ("SSL - Memory allocation failed"). This is the post-
-    // Karma fragmentation case: ~80KB free but the biggest block is only ~19KB.
-    if (!purgeCanvas && !m_canvasPurged) {
+void SystemManager::prepareForMemoryIntensiveTask(bool purgeCanvas,
+                                                  bool keepWifiUp,
+                                                  bool adaptiveTlsPurge) {
+    // Adaptive purge (opt-in via adaptiveTlsPurge): a TLS caller may keep the
+    // canvas resident (purgeCanvas=false) for live UI, but if the largest
+    // contiguous block is already too small for the TLS handshake, free the
+    // 64800-byte canvas anyway, otherwise mbedTLS fails with -32512 ("SSL -
+    // Memory allocation failed"). Trigger case: post-Karma fragmentation
+    // (~80KB free but the biggest block is only ~19KB). Before slice-0219
+    // this branch fired on ANY caller passing purgeCanvas=false, which
+    // silently poisoned BLE screens (ble_spam, ble_tracker, ble_scanner)
+    // that pass false because they NEED the canvas: after a wardriving run
+    // left heap fragmented, entering BLE Spam purged the canvas and the
+    // attack UI rendered as the previous menu. Opt-in is default-false so a
+    // caller that did not ask for TLS adaptive purge keeps the canvas.
+    if (adaptiveTlsPurge && !purgeCanvas && !m_canvasPurged) {
         size_t largest =
             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (largest < heap_policy::TLS_CONTIG_PURGE_FLOOR) {

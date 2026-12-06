@@ -55,7 +55,9 @@ public:
     // station stays connected across the call. Used by bulk sync, which connects
     // once and keeps the link up across many per-file canvas purge/restore cycles
     // (per-file WiFi off->STA toggling crashes the stack after ~20 cycles).
-    void prepareForMemoryIntensiveTask(bool purgeCanvas = true, bool keepWifiUp = false);
+    void prepareForMemoryIntensiveTask(bool purgeCanvas = true,
+                                       bool keepWifiUp = false,
+                                       bool adaptiveTlsPurge = false);
 
     /**
      * @brief Restore state after memory-intensive task completes

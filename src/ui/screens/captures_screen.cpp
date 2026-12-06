@@ -278,8 +278,14 @@ void CapturesScreen::update() {
             // TLS, but the post-fetch heap is then too fragmented to re-allocate
             // 64800 contiguous, leaving the UI dead. Not purging removes the
             // restore step entirely; if heap is ever too tight the TLS gate bails
-            // with a toast instead of freezing.
-            SystemManager::getInstance().prepareForMemoryIntensiveTask(false);
+            // with a toast instead of freezing. Opt in to the adaptive TLS purge
+            // so a post-Karma fragmented heap still rescues this fetch with a
+            // one-time canvas drop instead of failing mbedTLS with -32512
+            // (slice-0219).
+            SystemManager::getInstance().prepareForMemoryIntensiveTask(
+                /*purgeCanvas=*/false,
+                /*keepWifiUp=*/false,
+                /*adaptiveTlsPurge=*/true);
 
             // STABILIZATION: Yield to allow RTOS memory reclamation
             delay(500);
