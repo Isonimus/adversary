@@ -151,9 +151,9 @@ void WardrivingManager::discardSession() {
     scanner.stopScan();
 
 #ifdef ARDUINO
-    // Release the BLE controller radio before touching SD (ADR-0060).
+    // Release BLE at session discard: radio AND host objects (ADR-0060 + slice-0217).
     if (BLEScanner::isInitialized()) {
-        BLEScanner::getInstance().deinit();
+        BLEScanner::getInstance().deinitFull();
     }
 #endif
 
@@ -187,9 +187,10 @@ void WardrivingManager::stopSession() {
     scanner.stopScan();
 
 #ifdef ARDUINO
-    // Release the BLE controller radio before the WiFi/SD bus recovery below (ADR-0060).
+    // Release BLE at session stop: radio AND host objects, ahead of the
+    // WiFi/SD bus recovery below (ADR-0060 + slice-0217).
     if (BLEScanner::isInitialized()) {
-        BLEScanner::getInstance().deinit();
+        BLEScanner::getInstance().deinitFull();
     }
 #endif
 

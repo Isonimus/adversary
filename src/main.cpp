@@ -131,11 +131,12 @@ void stopAllAttacks() {
         activeScr->hide();
     }
 
-    // AGGRESSIVE CLEANUP: Force full BLE radio release
+    // AGGRESSIVE CLEANUP: Force full BLE radio + host release
     // Screens preserve BLE state in hide() for quick restart,
     // but when switching to a different module we must reclaim heap
+    // including the ~5-10 KB of NimBLE host objects (slice-0217).
     adversary::BLESpanner::getInstance().forceRelease();
-    adversary::BLEScanner::getInstance().deinit();
+    adversary::BLEScanner::getInstance().deinitFull();
 
     // GLOBAL WIFI RESET
     // Only manipulate WiFi if the driver was actually initialized.

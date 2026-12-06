@@ -289,9 +289,9 @@ void SystemManager::prepareForMemoryIntensiveTask(bool purgeCanvas, bool keepWif
     LOG_I("SYSTEM", "Memory stabilization starting...");
     LOG_D("SYSTEM", "Heap before: %u", (unsigned int)ESP.getFreeHeap());
 
-    // 1. Release BLE memory (critically large)
+    // 1. Release BLE memory (critically large) - radio AND host objects (slice-0217).
     BLESpanner::getInstance().forceRelease();
-    BLEScanner::getInstance().deinit();
+    BLEScanner::getInstance().deinitFull();
 
     // DELAY: Ensure radio is fully released (fix AUTH_EXPIRE/ASSOC_EXPIRE)
     delay(200);
@@ -323,8 +323,8 @@ void SystemManager::restoreFromMemoryIntensiveTask() {
 
     LOG_I("SYSTEM", "Restoring system state...");
     
-    // 1. Release BLE memory (just in case)
-    BLEScanner::getInstance().deinit();
+    // 1. Release BLE memory (just in case) - full teardown mirrors prepare() (slice-0217).
+    BLEScanner::getInstance().deinitFull();
     delay(100);
     
     // 2. Restore global canvas if it was purged

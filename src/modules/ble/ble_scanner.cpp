@@ -11,6 +11,7 @@
 #include "core/event_bus.h"
 
 #include <cstring>
+#include <esp_bt.h>   // esp_bt_controller_get_status() + status enum for teardown fail-loud
 
 namespace adversary {
 
@@ -40,15 +41,12 @@ bool BLEScanner::isInitialized() {
     return NimBLEDevice::getInitialized();
 }
 
-void BLEScanner::deinit() {
-    // HARD STOP without deletion: Shutdown radio but keep C++ objects
-    // This releases the radio for WiFi without the "clearAll" crash
+void BLEScanner::deinit()     { teardown(/*releaseHost=*/false); }
+void BLEScanner::deinitFull() { teardown(/*releaseHost=*/true);  }
 
+void BLEScanner::teardown(bool releaseHost) {
+    // Never brought up this session: nothing to release.
     if (!NimBLEDevice::getInitialized()) {
-        // Never brought up this session — there is nothing to release and no
-        // retained controller memory. Returning quietly avoids the misleading
-        // "Objects retained" log that made BLE look like it was holding heap
-        // during the WPA-SEC/TLS window (it wasn't).
         return;
     }
 
@@ -56,20 +54,56 @@ void BLEScanner::deinit() {
     delay(50); // Transition time
     clearDevices();
 
-    // Clear internal NimBLE results to free memory before shutdown
+    // Clear internal NimBLE results to free memory before shutdown.
     NimBLEScan* pScan = NimBLEDevice::getScan();
     if (pScan) {
         pScan->clearResults();
     }
 
-    LOG_I("BLE", "Releasing controller radio (deinit false)...");
-    try {
-        NimBLEDevice::deinit(false);
-    } catch (...) {
-        LOG_E("BLE", "Exception during radio deinit");
+    // Teardown noise: NimBLEDevice::deinit chains nimble_port_deinit() ahead
+    // of esp_nimble_hci_and_controller_deinit(); in this NimBLE-Arduino
+    // version the first call leaves the controller past ENABLED mid-chain,
+    // so the second returns ESP_ERR_INVALID_STATE (259) and logs E on the
+    // "NimBLEDevice" tag. The cleanup is still functionally complete (the
+    // idempotent esp_bt_controller_disable/_deinit later in the chain do
+    // run), so the error is purely cosmetic noise on serial.
+    //
+    // We cannot cheaply suppress it: the arduino-esp32 build lacks
+    // CONFIG_LOG_DYNAMIC_LEVEL_CONTROL, so esp_log_level_set is a silent
+    // no-op (confirmed 2026-12-06 smoke). A vprintf-filter workaround is
+    // intrusive for one cosmetic line. See LEDGER audit "Measure flash
+    // cost of enabling CONFIG_LOG_DYNAMIC_LEVEL_CONTROL" for the potential
+    // one-flip fix. Until then the E 259 line stays on serial and
+    // operators learn to ignore it.
+    //
+    // What we DO control: our own success INFO line must only fire when
+    // the ESP-IDF controller state confirms a real teardown. That is the
+    // fail-loud fix below.
+    LOG_I("BLE", "Releasing controller radio (deinit %s)...",
+          releaseHost ? "true" : "false");
+
+    NimBLEDevice::deinit(releaseHost);
+
+    // Fail-loud oracle grounded in ESP-IDF, not NimBLE's lying init flag.
+    // Expected post-state:
+    //   releaseHost=true  -> IDLE (fully torn down, host objects freed)
+    //   releaseHost=false -> IDLE or INITED (radio released, host may stay)
+    // Anything else (ENABLED post-teardown) means the cleanup chain broke.
+    const esp_bt_controller_status_t post = esp_bt_controller_get_status();
+    const bool okTrue  = (releaseHost  && post == ESP_BT_CONTROLLER_STATUS_IDLE);
+    const bool okFalse = (!releaseHost && (post == ESP_BT_CONTROLLER_STATUS_IDLE
+                                        || post == ESP_BT_CONTROLLER_STATUS_INITED));
+    if (!okTrue && !okFalse) {
+        LOG_W("BLE", "deinit(%s) incomplete - controller status=%d after call",
+              releaseHost ? "true" : "false", static_cast<int>(post));
+        return;
     }
 
-    LOG_I("BLE", "Scanner shut down (radio released, host objects retained)");
+    if (releaseHost) {
+        LOG_I("BLE", "Scanner shut down (radio + host objects released)");
+    } else {
+        LOG_I("BLE", "Scanner shut down (radio released, host objects retained)");
+    }
 }
 
 void BLEScanner::startScan(uint32_t durationSeconds, bool activeScan) {

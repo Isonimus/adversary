@@ -63,9 +63,23 @@ public:
     void init();
 
     /**
-     * @brief Fully deinitialize NimBLE and release all memory
+     * @brief Release the radio but keep the NimBLE host objects.
+     *
+     * Use this when another path may re-arm BLE shortly (the wardriving
+     * mid-session WIFI_ONLY flip): the ~5-10 KB of host state stays
+     * allocated so the next `init()` is cheap. Pair with `deinitFull()`
+     * at genuine teardown where keeping the host state is wasted.
      */
     void deinit();
+
+    /**
+     * @brief Fully tear down NimBLE and release host objects too.
+     *
+     * Same prelude as `deinit()`, but calls `NimBLEDevice::deinit(true)`
+     * so the host state (~5-10 KB) is also freed. Use at session end
+     * (`WardrivingManager::stopSession`, etc.), not mid-session.
+     */
+    void deinitFull();
 
     /**
      * @brief Check if NimBLE is currently initialized
@@ -121,6 +135,10 @@ private:
     ~BLEScanner() = default;
     BLEScanner(const BLEScanner&) = delete;
     BLEScanner& operator=(const BLEScanner&) = delete;
+
+    // Shared body of deinit()/deinitFull(). releaseHost=true calls
+    // NimBLEDevice::deinit(true) so host objects are freed too.
+    void teardown(bool releaseHost);
 
     std::vector<BLEDeviceInfo> m_devices;
     mutable std::mutex m_mutex;
