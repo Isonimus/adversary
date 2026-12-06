@@ -116,6 +116,75 @@ void test_parse_rejects_garbage() {
     TEST_ASSERT_EQUAL_UINT32(0, parsed.count);
 }
 
+void test_parse_rejects_bad_mac_entry() {
+    // slice-0208 / C5: a single malformed MAC fails the whole parse so the
+    // caller cannot silently save a shrunk list back to SD.
+    const char* json =
+        "{\"ssid\":\"x\",\"entries\":["
+        "{\"mac\":\"zz:not:a:mac\",\"ip_at_entry\":\"10.0.0.1\","
+        "\"note\":\"bad\",\"added_at\":0}]}";
+    LanWhitelist parsed{};
+    parsed.count = 7;
+    TEST_ASSERT_FALSE(parseWhitelist(json, &parsed));
+    TEST_ASSERT_EQUAL_UINT32(0, parsed.count);
+}
+
+void test_parse_rejects_mixed_good_and_bad_mac() {
+    // A two-entry list where one MAC is garbage must not round-trip as the
+    // good entry alone; the whole parse must fail so the save path refuses.
+    const char* json =
+        "{\"ssid\":\"x\",\"entries\":["
+        "{\"mac\":\"AA:BB:CC:DD:EE:FF\",\"ip_at_entry\":\"10.0.0.1\","
+        "\"note\":\"good\",\"added_at\":0},"
+        "{\"mac\":\"XX:YY\",\"ip_at_entry\":\"10.0.0.2\","
+        "\"note\":\"bad\",\"added_at\":0}]}";
+    LanWhitelist parsed{};
+    TEST_ASSERT_FALSE(parseWhitelist(json, &parsed));
+    TEST_ASSERT_EQUAL_UINT32(0, parsed.count);
+}
+
+void test_serialize_rejects_undersized_buffer() {
+    // slice-0208 / C5: serializeJson truncates silently; measureJson pre-check
+    // must trip so the caller treats "too small" as fail rather than writing
+    // a prefix that re-parses as a shorter whitelist.
+    LanWhitelist wl{};
+    strncpy(wl.ssid, "a-long-enough-ssid-to-force-overflow", sizeof(wl.ssid) - 1);
+    wl.count = 10;
+    for (size_t i = 0; i < wl.count; ++i) {
+        for (int b = 0; b < 6; ++b) wl.entries[i].mac[b] = static_cast<uint8_t>(i * 6 + b);
+        wl.entries[i].ip_at_entry = 0x0A000001u + static_cast<uint32_t>(i);
+        strncpy(wl.entries[i].note, "note-text", LAN_WHITELIST_NOTE_MAX - 1);
+        wl.entries[i].added_at_epoch = 1700000000u + static_cast<uint32_t>(i);
+    }
+    char buf[64];
+    TEST_ASSERT_EQUAL_UINT32(0u, serializeWhitelist(wl, buf, sizeof(buf)));
+}
+
+void test_serialize_round_trip_with_tight_buffer() {
+    // Buffer sized to exactly what the JSON needs still succeeds (no false
+    // positive from the measure guard).
+    LanWhitelist wl{};
+    strncpy(wl.ssid, "s", sizeof(wl.ssid) - 1);
+    wl.count = 1;
+    uint8_t m[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01};
+    memcpy(wl.entries[0].mac, m, 6);
+    wl.entries[0].ip_at_entry = 0x0A000001u;
+    strncpy(wl.entries[0].note, "n", LAN_WHITELIST_NOTE_MAX - 1);
+    wl.entries[0].added_at_epoch = 1u;
+
+    char probe[512];
+    size_t n = serializeWhitelist(wl, probe, sizeof(probe));
+    TEST_ASSERT_GREATER_THAN(0, n);
+
+    char tight[512];
+    size_t m2 = serializeWhitelist(wl, tight, n + 1);
+    TEST_ASSERT_EQUAL_UINT32(n, m2);
+    LanWhitelist parsed{};
+    TEST_ASSERT_TRUE(parseWhitelist(tight, &parsed));
+    TEST_ASSERT_EQUAL_UINT32(1u, parsed.count);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(m, parsed.entries[0].mac, 6);
+}
+
 void test_parse_accepts_uppercase_mac() {
     const char* json =
         "{\"ssid\":\"x\",\"entries\":["
@@ -143,6 +212,10 @@ int main(int, char**) {
     RUN_TEST(test_find_entry_present_returns_index);
     RUN_TEST(test_serialize_and_parse_round_trip);
     RUN_TEST(test_parse_rejects_garbage);
+    RUN_TEST(test_parse_rejects_bad_mac_entry);
+    RUN_TEST(test_parse_rejects_mixed_good_and_bad_mac);
+    RUN_TEST(test_serialize_rejects_undersized_buffer);
+    RUN_TEST(test_serialize_round_trip_with_tight_buffer);
     RUN_TEST(test_parse_accepts_uppercase_mac);
     return UNITY_END();
 }

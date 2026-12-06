@@ -122,7 +122,8 @@ LanReconScreen::LanReconScreen()
       lastRedraw_(0),
       active_(false),
       shouldExit_(false),
-      needsRedraw_(true) {}
+      needsRedraw_(true),
+      whitelist_corrupt_(false) {}
 
 void LanReconScreen::rebuildVisible() {
     visibleCount_ = 0;
@@ -179,10 +180,18 @@ void LanReconScreen::show() {
     // lives in the screen instance and dies with a factory-rebuild on drill-down.
     // SD read is small (~2 KB) and happens at most once per screen entry.
     memset(&whitelist_, 0, sizeof(whitelist_));
+    whitelist_corrupt_ = false;
     if (g_sessionTarget.valid) {
-        if (!loadWhitelistForSsid(g_sessionTarget.ssid, whitelist_)) {
+        // slice-0208 / C5: distinguish "no whitelist yet" (safe to start fresh)
+        // from "file exists but could not be read or parsed" (refuse to touch).
+        // Collapsing both to false destroyed recoverable whitelists on the next
+        // toggle.
+        const auto r = loadWhitelistForSsid(g_sessionTarget.ssid, whitelist_);
+        if (r == LoadWhitelistResult::Absent) {
             strncpy(whitelist_.ssid, g_sessionTarget.ssid,
                     sizeof(whitelist_.ssid) - 1);
+        } else if (r != LoadWhitelistResult::Loaded) {
+            whitelist_corrupt_ = true;
         }
     }
 
@@ -601,6 +610,13 @@ void LanReconScreen::handleAction(char action) {
         case 'W': case 'w': {
             // Toggle whitelist membership for this MAC, persist to SD. On present, drop
             // the entry (compacting the array by moving the last entry into the slot).
+            // slice-0208 / C5: refuse the toggle if the on-SD file is corrupt or too
+            // large; a save here would overwrite the real file with the empty buffer
+            // we fell back to at load time.
+            if (whitelist_corrupt_) {
+                ToastManager::getInstance().show("whitelist corrupt");
+                break;
+            }
             int found = -1;
             for (uint32_t i = 0; i < whitelist_.count; ++i) {
                 if (memcmp(whitelist_.entries[i].mac, contextHost_.mac, 6) == 0) {

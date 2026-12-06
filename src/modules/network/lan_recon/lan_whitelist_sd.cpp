@@ -19,29 +19,37 @@ namespace {
 constexpr size_t kMaxWhitelistBytes = 4096;
 } // namespace
 
-bool loadWhitelistForSsid(const char* ssid, LanWhitelist& out) {
+LoadWhitelistResult loadWhitelistForSsid(const char* ssid, LanWhitelist& out) {
     memset(&out, 0, sizeof(out));
-    if (!ssid || !ssid[0]) return false;
+    if (!ssid || !ssid[0]) return LoadWhitelistResult::Absent;
 
     char path[128];
-    if (!buildWhitelistPath(ssid, path, sizeof(path))) return false;
+    if (!buildWhitelistPath(ssid, path, sizeof(path))) return LoadWhitelistResult::Absent;
 
     auto& sd = SDManager::getInstance();
-    if (!sd.fileExists(path)) return false;
+    if (!sd.fileExists(path)) return LoadWhitelistResult::Absent;
 
+    // slice-0208 / C5: an empty file is treated as absent (a prior save that
+    // created the file then crashed before writing content); a file at or over
+    // the cap is a real file we refuse to touch, not "absent".
     size_t sz = sd.getFileSize(path);
-    if (sz == 0 || sz >= kMaxWhitelistBytes) return false;
+    if (sz == 0) return LoadWhitelistResult::Absent;
+    if (sz >= kMaxWhitelistBytes) return LoadWhitelistResult::TooLarge;
 
     std::unique_ptr<char[]> buf(new char[kMaxWhitelistBytes]);
-    if (!buf) return false;
+    if (!buf) return LoadWhitelistResult::ReadError;
     FileResult r = sd.readFile(path, reinterpret_cast<uint8_t*>(buf.get()),
                                kMaxWhitelistBytes - 1);
-    if (!r.success) return false;
+    if (!r.success) return LoadWhitelistResult::ReadError;
     size_t read = r.bytesRead < kMaxWhitelistBytes - 1 ? r.bytesRead
                                                        : kMaxWhitelistBytes - 1;
     buf[read] = '\0';
 
-    return parseWhitelist(buf.get(), &out);
+    if (!parseWhitelist(buf.get(), &out)) {
+        memset(&out, 0, sizeof(out));
+        return LoadWhitelistResult::ParseError;
+    }
+    return LoadWhitelistResult::Loaded;
 }
 
 bool saveWhitelist(const LanWhitelist& wl) {

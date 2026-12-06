@@ -11,11 +11,29 @@
 
 #include "lan_whitelist.h"
 
+#include <cstdint>
+
 namespace adversary {
 
-/// Load the whitelist for the given SSID from SD into `out`. Returns true on hit; zeros
-/// `out` and returns false when the file does not exist or the parse fails.
-bool loadWhitelistForSsid(const char* ssid, LanWhitelist& out);
+/**
+ * Outcome of a whitelist load. Only `Absent` is safe to interpret as
+ * "no whitelist yet; it is OK to start a fresh one and save". The other
+ * three failures all mean a real file exists on SD that could not be
+ * interpreted here; overwriting it on the next toggle would destroy
+ * recoverable operator data (slice-0208 / C5).
+ */
+enum class LoadWhitelistResult : uint8_t {
+    Loaded,      // file read and parsed; `out` populated
+    Absent,      // no file on SD for this SSID
+    TooLarge,    // file size >= kMaxWhitelistBytes; refuse to read
+    ReadError,   // SD read returned !success
+    ParseError,  // JSON did not parse, or a MAC was malformed
+};
+
+/// Load the whitelist for the given SSID from SD into `out`. `out` is zeroed on every
+/// non-`Loaded` outcome. Callers must distinguish `Absent` (safe to overwrite with a
+/// fresh file) from the three error outcomes (refuse to overwrite).
+LoadWhitelistResult loadWhitelistForSsid(const char* ssid, LanWhitelist& out);
 
 /// Serialize and write `wl` to SD under its SSID's canonical path. Creates the parent
 /// directories if needed.

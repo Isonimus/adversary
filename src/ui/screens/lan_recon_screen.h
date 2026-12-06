@@ -121,6 +121,11 @@ private:
     bool                   active_;
     bool                   shouldExit_;
     bool                   needsRedraw_;
+    // slice-0208 / C5: true when the SSID's whitelist file is on SD but
+    // could not be read or parsed. In that state the `W` toggle refuses
+    // to save so the next write does not destroy a file we failed to
+    // interpret here. Reset on every show() before the load.
+    bool                   whitelist_corrupt_;
 
     // Four rows fit between STATUS_BAR_HEIGHT (20) + top-padding (5) and the
     // FOOTER_HEIGHT (16) band on the 135 px display: 135 - 25 - 16 = 94 px / 22 px =

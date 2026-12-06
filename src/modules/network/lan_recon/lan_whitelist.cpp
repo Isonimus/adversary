@@ -116,8 +116,13 @@ size_t serializeWhitelist(const LanWhitelist& wl, char* out, size_t out_len) {
         e["added_at"] = wl.entries[i].added_at_epoch;
     }
 
-    size_t n = serializeJson(doc, out, out_len);
-    return n;
+    // slice-0208 / C5: serializeJson truncates on overflow and returns the
+    // truncated byte count (<= out_len - 1). Measure first so a too-small
+    // buffer fails loud instead of writing a shorter prefix that parses as
+    // a smaller whitelist on the next load.
+    const size_t needed = measureJson(doc);
+    if (needed + 1 > out_len) return 0;
+    return serializeJson(doc, out, out_len);
 }
 
 bool parseWhitelist(const char* json, LanWhitelist* out) {
@@ -137,7 +142,13 @@ bool parseWhitelist(const char* json, LanWhitelist* out) {
     for (JsonObject e : entries) {
         if (i >= LAN_WHITELIST_ENTRIES_MAX) break;
         const char* macStr = e["mac"] | "";
-        if (!macFromString(macStr, out->entries[i].mac)) continue;
+        if (!macFromString(macStr, out->entries[i].mac)) {
+            // slice-0208 / C5: fail loud on a malformed MAC rather than
+            // silently dropping the entry. A silent drop shrinks the list
+            // and the next save flattens the shrunk shape back onto SD.
+            memset(out, 0, sizeof(*out));
+            return false;
+        }
         const char* ipStr = e["ip_at_entry"] | "";
         out->entries[i].ip_at_entry = ipFromString(ipStr);
         const char* note = e["note"] | "";
