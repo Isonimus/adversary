@@ -241,6 +241,10 @@ void RadioScreen::hide() {
     if (scanActive_) stopNrfScan();
     if (sweepActive_) stopBandSweep();
     if (jamArmed_) jamDisarm();
+    // Release the two OokSignal buffers' heap capacity (up to 2 x 4 KB at OOK_MAX_PULSES).
+    // Next show() rebuilds from scratch; slice-0226.
+    pendingSignal_.durationsUs = std::vector<uint16_t>{};
+    actionSignal_.durationsUs = std::vector<uint16_t>{};
     visible_ = false;
 }
 

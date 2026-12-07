@@ -114,6 +114,10 @@ void IrRecordScreen::show() {
 }
 
 void IrRecordScreen::hide() {
+    // Release the two IrSignal buffers' heap capacity (up to 2 x 2 KB at IR_MAX_TIMINGS).
+    // Next show() rebuilds from scratch; slice-0226.
+    pendingSignal_.timingsUs = std::vector<uint16_t>{};
+    actionSignal_.timingsUs = std::vector<uint16_t>{};
     visible_ = false;
 }
 
