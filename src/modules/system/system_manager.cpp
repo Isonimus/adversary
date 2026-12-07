@@ -271,7 +271,7 @@ void SystemManager::prepareForMemoryIntensiveTask(bool purgeCanvas,
     // Adaptive purge (opt-in via adaptiveTlsPurge): a TLS caller may keep the
     // canvas resident (purgeCanvas=false) for live UI, but if the largest
     // contiguous block is already too small for the TLS handshake, free the
-    // 64800-byte canvas anyway, otherwise mbedTLS fails with -32512 ("SSL -
+    // 32,400-byte canvas anyway, otherwise mbedTLS fails with -32512 ("SSL -
     // Memory allocation failed"). Trigger case: post-Karma fragmentation
     // (~80KB free but the biggest block is only ~19KB). Before slice-0219
     // this branch fired on ANY caller passing purgeCanvas=false, which

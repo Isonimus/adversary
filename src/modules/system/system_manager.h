@@ -49,7 +49,8 @@ public:
     /**
      * @brief Clear caches and non-essential buffers to free contiguous memory
      * Useful before starting memory-intensive tasks like SSL or BLE.
-     * @param purgeCanvas If true, the 64KB UI Canvas sprite is deleted to free RAM.
+     * @param purgeCanvas If true, the 32,400 B UI Canvas sprite (240x135 @ 8bpp,
+     *                    see main.cpp:381) is deleted to free a contiguous slab.
      */
     // keepWifiUp: skip the WiFi.mode(WIFI_OFF) step so an already-associated
     // station stays connected across the call. Used by bulk sync, which connects

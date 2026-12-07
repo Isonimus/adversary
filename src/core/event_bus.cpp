@@ -301,8 +301,8 @@ void EventBus::processQueue() {
 #endif
         toProcess = std::move(eventQueue_);
         eventQueue_.clear();
-        // NOTE: No reserve() here — it fragments heap by placing a ~2.8KB block
-        // in the middle of free memory, preventing 64KB canvas restoration.
+        // NOTE: No reserve() here: it fragments heap by placing a ~2.8KB block
+        // in the middle of free memory, preventing 32,400 B canvas restoration.
 #ifdef ESP32
         xSemaphoreGive(queueMutex_);
     }

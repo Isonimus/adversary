@@ -66,7 +66,7 @@ public:
      *        disconnect + rescanSummaries() so the caller can keep one WiFi
      *        session and do a single cleanup at the end. The per-file rescan also
      *        re-allocates the summaries vector, which fragments the freed-canvas
-     *        region and breaks the 64KB canvas restore — so deferring it is what
+     *        region and breaks the 32,400 B canvas restore, so deferring it is what
      *        makes bulk upload work.
      * @return an UploadResult (ADR-0142): Sent when the server newly accepted it,
      *         AlreadyUploaded on a local skip or a server duplicate, Failed with a

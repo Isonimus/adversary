@@ -386,8 +386,12 @@ private:
     bool persistStatus(HandshakeSummary& summary, WpaSecStatus status);
     bool persistRecordFromMetadata(HandshakeSummary& summary, const HandshakeMetadata& m);
 
-    // Fast SSID lookup sets - DEPRECATED: removed to save heap.
-    // Use linear searches in summaries_ instead (fast enough for <200 entries).
+    // Live: backs hasCredentials() (scanner_screen.cpp "S" badge) and
+    // getCredentialCount(). summaries_ cannot replace this: it holds the
+    // handshake set, not the credential set. A proper decommission would
+    // need either a credentials-in-manifest schema or an on-demand SD
+    // scan per lookup; both are out of scope for the doc-drift pass that
+    // corrected this comment (slice-0224).
     std::vector<String> credentialSSIDs_;
 
     // Lightweight summaries (filename + ssid only)

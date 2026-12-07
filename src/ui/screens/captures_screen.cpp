@@ -162,7 +162,7 @@ void CapturesScreen::update() {
             SyncJob job = syncQueue_[uploadAllPos_];
             bool lastJob = (uploadAllPos_ + 1 >= (int)syncQueue_.size());
 
-            // Purge the 64800-byte canvas for the WHOLE run, not per file.
+            // Purge the 32,400-byte canvas (240x135 @ 8bpp) for the WHOLE run, not per file.
             // A TLS handshake costs ~62KB (16KB IN + 16KB OUT record buffers,
             // precompiled in the mbedTLS lib — not shrinkable). This board has no
             // usable PSRAM, so the canvas lives in internal DRAM and competes with
@@ -274,9 +274,9 @@ void CapturesScreen::update() {
             // Memory stabilization before WiFi/SSL — but KEEP the canvas.
             // A cracked-results fetch (HTTPClient + WiFiClientSecure) only needs
             // MIN_CONTIG_FOR_TLS (~20KB) contiguous, which fits alongside the
-            // resident 64800-byte canvas. Purging the canvas frees that block to
+            // resident 32,400-byte canvas. Purging the canvas frees that block to
             // TLS, but the post-fetch heap is then too fragmented to re-allocate
-            // 64800 contiguous, leaving the UI dead. Not purging removes the
+            // 32,400 B contiguous, leaving the UI dead. Not purging removes the
             // restore step entirely; if heap is ever too tight the TLS gate bails
             // with a toast instead of freezing. Opt in to the adaptive TLS purge
             // so a post-Karma fragmented heap still rescues this fetch with a
@@ -500,7 +500,7 @@ bool CapturesScreen::handleInput(char key) {
                         showToast("Refreshing...");
                         
                         // Persistent list: we no longer clear indices/cache here
-                        // The 64KB Canvas Purge provides enough room for these small vectors.
+                        // The canvas purge (32,400 B) provides enough room for these small vectors.
                         
                         pendingRefresh_ = 2;  // Countdown: 2->1 (render) -> 0 (fetch)
                         needsRedraw_ = true;

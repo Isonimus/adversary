@@ -215,7 +215,7 @@ private:
     // upload of ONE file to ONE service (WPA-SEC <- {ssid}.pcap, pwncrack <-
     // {ssid}.22000). Each runs the proven single-upload cycle (purge → connect →
     // upload one → disconnect → RESTORE) chained through pendingUpload_:
-    // restoring the 64KB canvas after only ONE TLS cycle is reliable, whereas one
+    // restoring the 32,400 B canvas after only ONE TLS cycle is reliable, whereas one
     // purge + N TLS connections fragments the heap so the canvas can't be
     // restored (dead UI). The canvas is back between jobs, so badges update live
     // and progress shows per job. A capture going to both services is two jobs.

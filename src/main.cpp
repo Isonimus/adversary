@@ -95,7 +95,7 @@ void stopAllAttacks();  // Clean up all running attacks/modules
 bool routeInputToActiveScreen(char key);  // Route input via adversary::ScreenManager
 void navigateToScreen(adversary::ScreenId screen);  // Navigate and sync adversary::ScreenManager
 void exitActiveScreen();  // Single exit path: root menu or the originating list (slice-0031)
-void adversary_ui_purge_canvas();      // Force delete 64KB sprite to free contiguous RAM
+void adversary_ui_purge_canvas();      // Force delete 32,400 B sprite to free contiguous RAM
 void adversary_ui_restore_canvas();    // Recreate the sprite for UI rendering
 void adversary_ui_render_forced();     // Force manual render during blocking tasks
 

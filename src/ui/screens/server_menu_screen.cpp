@@ -13,7 +13,7 @@
 #include "utils/log.h"
 #endif
 
-// Canvas management for server mode (free 64KB for network operations)
+// Canvas management for server mode (free 32,400 B for network operations)
 extern void adversary_ui_purge_canvas();
 extern void adversary_ui_restore_canvas();
 extern void adversary_ui_render_forced();

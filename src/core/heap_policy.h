@@ -29,7 +29,7 @@ constexpr uint32_t TLS_WRITE_DRAIN_MS   = 3000;   // max drain wait per stall
 constexpr size_t   MIN_CONTIG_FOR_TLS = 20000;
 
 // --- Adaptive canvas purge -------------------------------------------------
-// When a caller asks to keep the 64800-byte canvas resident (purgeCanvas=false,
+// When a caller asks to keep the 32,400-byte canvas resident (purgeCanvas=false,
 // e.g. the bulk sync wanting live UI), prepareForMemoryIntensiveTask() purges
 // it anyway if the largest contiguous block has fallen below this. mbedTLS
 // needs a contiguous run for its record buffers and dies with -32512 otherwise.
