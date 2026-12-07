@@ -62,7 +62,7 @@ void IrTvBGoneScreen::hide() {
         completionHandlerId_ = 0;
     }
     m_active = false;
-    m_blaster.stop();
+    m_blaster.deinit();  // slice-0223: release IRsend + RMT channel; stop() is called internally
 }
 
 void IrTvBGoneScreen::update() {

@@ -77,6 +77,15 @@ void TvBGoneBlaster::stop() {
     LOG_I("IR", "Blaster stopped");
 }
 
+void TvBGoneBlaster::deinit() {
+    stop();
+    if (m_irSend != nullptr) {
+        delete m_irSend;
+        m_irSend = nullptr;
+        LOG_I("IR", "Blaster deinitialized (RMT released)");
+    }
+}
+
 void TvBGoneBlaster::update() {
     if (!m_blasting) return;
 

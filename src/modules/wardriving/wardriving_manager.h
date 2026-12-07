@@ -10,6 +10,7 @@
 
 #include "wardriving_types.h"
 #include "wardriving_config.h"
+#include <memory>
 #include <vector>
 #include <algorithm>
 #include <ctime>    // time_t for formatWigleTimestamp
@@ -94,6 +95,15 @@ public:
      * @brief Get current session data
      */
     const WardrivingSession& getSession() const;
+
+    /**
+     * @brief True while a session's bloom filter is allocated (slice-0223).
+     *
+     * Non-null between startSession() and the next stopSession()/discardSession().
+     * Used as the fail-loud invariant on the hot-path dedup accessors and by the
+     * native tests that pin bloom lifetime to session lifetime.
+     */
+    bool hasActiveBloom() const { return static_cast<bool>(seenFilter_); }
     
     /**
      * @brief Get total network count (from hash set, always accurate)
@@ -298,7 +308,12 @@ private:
     // Bounded-memory network tracking (ADR-0103). The Bloom filter answers "seen this
     // (mac,type)?" in fixed memory regardless of device count; session_.networksFound is the
     // exact unique count (the Bloom cannot count), incremented only on a genuinely-new add.
-    SeenFilter seenFilter_;                   ///< Fixed ~6 KB dedup, replaces unordered_set
+    //
+    // slice-0223: held by unique_ptr and bound to session lifetime — allocated in
+    // startSession(), released in stopSession()/discardSession(). Non-null only during an
+    // active session. Hot-path accessors (isSeen, markSeen, clear) fail-loud if called with
+    // null (invariant: only reachable from an active-session code path).
+    std::unique_ptr<SeenFilter> seenFilter_;  ///< ~6 KB dedup, active-session lifetime
     bool saturationWarned_;                   ///< One-time warn when the dedup hits capacity
     std::vector<NetworkEntry> pendingNetworks_; ///< Small buffer for GPS updates (~20 max)
     

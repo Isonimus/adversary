@@ -469,6 +469,32 @@ void test_singleton_not_paused_initially() {
     TEST_ASSERT_FALSE(pf.isPaused());
 }
 
+// slice-0223: stop() releases the ssidList_ vector slab back to the heap. Before the
+// slice, setCustomSSIDs grew the capacity and stop() only flipped WiFi mode — capacity
+// stayed pinned on the singleton forever.
+void test_stop_releases_ssid_list_capacity() {
+    ProbeFlood& pf = ProbeFlood::getInstance();
+    pf.stop();  // start clean
+
+    std::vector<std::string> custom = {
+        "net-a", "net-b", "net-c", "net-d", "net-e",
+        "net-f", "net-g", "net-h", "net-i", "net-j",
+    };
+    pf.setCustomSSIDs(custom);
+    TEST_ASSERT_EQUAL_UINT(custom.size(), pf.getSsidListSize());
+    TEST_ASSERT_GREATER_OR_EQUAL(custom.size(), pf.getSsidListCapacity());
+
+    ProbeFloodConfig cfg{};
+    cfg.mode = ProbeFloodMode::SSID_LIST;
+    cfg.channel = 1;
+    pf.start(cfg);  // transitions to RUNNING so stop() takes the release branch
+
+    pf.stop();
+
+    TEST_ASSERT_EQUAL_UINT(0u, pf.getSsidListSize());
+    TEST_ASSERT_EQUAL_UINT(0u, pf.getSsidListCapacity());
+}
+
 // ============================================================================
 // Main - Run all tests
 // ============================================================================
@@ -547,6 +573,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_singleton_initial_state_idle);
     RUN_TEST(test_singleton_not_running_initially);
     RUN_TEST(test_singleton_not_paused_initially);
+    RUN_TEST(test_stop_releases_ssid_list_capacity);
     
     return UNITY_END();
 }

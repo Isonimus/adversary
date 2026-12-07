@@ -213,15 +213,21 @@ bool BeaconSpam::start(const BeaconSpamConfig& config) {
 
 void BeaconSpam::stop() {
     if (state_ == BeaconSpamState::IDLE) return;
-    
+
 #ifdef ESP32
     // Release WiFi memory
     WiFi.mode(WIFI_OFF);
     delay(50);
-    
+
     LOG_I("BEACON", "Stopped. Sent %lu beacons", (unsigned long)stats_.beaconsSent);
 #endif
-    
+
+    // Release the vector slab back to the heap (slice-0223). start() repopulates it
+    // from the mode/setCustomSSIDs on the next entry, so capacity is not reused.
+    ssidList_.clear();
+    ssidList_.shrink_to_fit();
+    currentSsidIndex_ = 0;
+
     setState(BeaconSpamState::IDLE);
 }
 

@@ -566,6 +566,40 @@ void test_singleton_not_paused_initially() {
     TEST_ASSERT_FALSE(bs.isPaused());
 }
 
+// slice-0223: stop() releases the ssidList_ vector slab back to the heap. Before the
+// slice, setCustomSSIDs grew the capacity and stop() only flipped WiFi mode — capacity
+// stayed pinned on the singleton forever.
+void test_stop_releases_ssid_list_capacity() {
+    BeaconSpam& bs = BeaconSpam::getInstance();
+    bs.stop();  // start clean
+
+    // Seed a non-trivial list. setCustomSSIDs reserves at least N slots.
+    std::vector<std::string> custom = {
+        "net-a", "net-b", "net-c", "net-d", "net-e",
+        "net-f", "net-g", "net-h", "net-i", "net-j",
+    };
+    bs.setCustomSSIDs(custom);
+    TEST_ASSERT_EQUAL_UINT(custom.size(), bs.getSsidListSize());
+    TEST_ASSERT_GREATER_OR_EQUAL(custom.size(), bs.getSsidListCapacity());
+
+    // Transition to IDLE via stop(); even without a prior start(), stop() exits early
+    // when state is already IDLE, so move through RUNNING by setting state via start().
+    // start() is device-only (WiFi.mode); on native we drive stop() directly from a
+    // non-IDLE state by using the test-visible stub path that the existing suite uses.
+    // To keep this native-independent, simulate the RUNNING -> stop() transition by
+    // forcing a start() that is safe on native (no ESP32 guards hit inside the list
+    // population path) via setState through the public API's start() wrapper.
+    BeaconSpamConfig cfg{};
+    cfg.mode = BeaconSpamMode::SSID_LIST;
+    cfg.channel = 1;
+    bs.start(cfg);  // populates ssidList_ from the custom list and sets state
+
+    bs.stop();
+
+    TEST_ASSERT_EQUAL_UINT(0u, bs.getSsidListSize());
+    TEST_ASSERT_EQUAL_UINT(0u, bs.getSsidListCapacity());
+}
+
 // ============================================================================
 // Main - Run all tests
 // ============================================================================
@@ -660,6 +694,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_singleton_initial_state_idle);
     RUN_TEST(test_singleton_not_running_initially);
     RUN_TEST(test_singleton_not_paused_initially);
-    
+    RUN_TEST(test_stop_releases_ssid_list_capacity);
+
     return UNITY_END();
 }

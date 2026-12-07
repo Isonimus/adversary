@@ -61,6 +61,17 @@ public:
     void stop();
 
     /**
+     * @brief Release the IRsend driver and the RMT channel it holds (slice-0223).
+     *
+     * `init()` lazily `new`s an IRsend bound to the board's IR TX pin and claims
+     * an RMT TX channel; `stop()` alone leaves both pinned. `deinit()` deletes the
+     * driver and frees the channel so another RMT consumer (shared matrix pin on
+     * Cardputer, per CLAUDE.md §Cardputer Expansion-Header Pins) can take it.
+     * Idempotent: safe to call when already deinit'd. Calls `stop()` first.
+     */
+    void deinit();
+
+    /**
      * @brief Periodic update (call from loop)
      */
     void update();

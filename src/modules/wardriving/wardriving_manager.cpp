@@ -83,8 +83,14 @@ bool WardrivingManager::startSession() {
     // =========================================================================
     // STREAM-TO-SD ARCHITECTURE
     // =========================================================================
-    // Reset the bounded dedup filter + exact counter (ADR-0103)
-    seenFilter_.clear();
+    // Reset the bounded dedup filter + exact counter (ADR-0103, slice-0223).
+    // Allocate the ~6 KB bloom on session start; reuse the slab if a prior
+    // stopSession never freed it (defence against a buggy caller path).
+    if (!seenFilter_) {
+        seenFilter_ = std::make_unique<SeenFilter>();
+    } else {
+        seenFilter_->clear();
+    }
     session_.networksFound = 0;
     saturationWarned_ = false;
 
@@ -167,7 +173,7 @@ void WardrivingManager::discardSession() {
         }
     }
 
-    seenFilter_.clear();
+    seenFilter_.reset();  // release ~6 KB (slice-0223)
     session_.networksFound = 0;
     saturationWarned_ = false;
     pendingNetworks_.clear();
@@ -237,7 +243,8 @@ void WardrivingManager::stopSession() {
     // (ADR-0103). session_.networksFound is a value-type session summary, not heap, so it is
     // deliberately left intact here: the saving screen reports it after stop, and zeroing it
     // showed "0 networks exported" in the field. startSession is the sole reset point.
-    seenFilter_.clear();
+    // slice-0223: release the ~6 KB bloom too (was clear() in place; now the slab goes back).
+    seenFilter_.reset();
     saturationWarned_ = false;
     pendingNetworks_.clear();
     pendingNetworks_.shrink_to_fit();
@@ -514,8 +521,15 @@ void WardrivingManager::processGPSUpdate() {
 }
 
 bool WardrivingManager::hasSeenBSSID(const uint8_t* bssid, ObservationType type) const {
+    // Invariant (slice-0223): only reachable from an active-session code path. Fail loud
+    // if a caller reaches here without a bloom and treat it as unseen so logging still
+    // proceeds (the write path adds via addNewNetwork, which re-checks capacity).
+    if (!seenFilter_) {
+        LOG_E("WARDRV", "hasSeenBSSID called with no active bloom (invariant broken)");
+        return false;
+    }
     uint64_t key = observationKey(bssid, type);
-    return seenFilter_.test(key);
+    return seenFilter_->test(key);
 }
 
 NetworkEntry* WardrivingManager::addNewNetwork(const uint8_t* bssid, ObservationType type) {
@@ -534,7 +548,11 @@ NetworkEntry* WardrivingManager::addNewNetwork(const uint8_t* bssid, Observation
     }
 
     // Record in the bounded dedup filter and bump the exact unique counter
-    seenFilter_.add(key);
+    if (!seenFilter_) {
+        LOG_E("WARDRV", "addNewNetwork called with no active bloom (invariant broken)");
+        return nullptr;
+    }
+    seenFilter_->add(key);
     session_.networksFound++;
 
     // Add to pending buffer for GPS tagging

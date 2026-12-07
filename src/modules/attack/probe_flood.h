@@ -196,6 +196,11 @@ public:
     ProbeFloodState getState() const { return state_; }
     const ProbeFloodConfig& getConfig() const { return config_; }
     const ProbeFloodStats& getStats() const { return stats_; }
+
+    /// Current SSID list size (slice-0223: 0 while IDLE; populated during RUNNING/PAUSED).
+    size_t getSsidListSize() const { return ssidList_.size(); }
+    /// Current SSID list capacity (slice-0223: 0 after stop() releases the slab).
+    size_t getSsidListCapacity() const { return ssidList_.capacity(); }
     bool isRunning() const { return state_ == ProbeFloodState::RUNNING; }
     bool isPaused() const { return state_ == ProbeFloodState::PAUSED; }
     const char* getCurrentSSID() const { return currentSsid_; }
