@@ -4,6 +4,9 @@
  */
 
 #include "pwncrack_service.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <vector>
 #include "pwncrack_response.h"
@@ -103,6 +106,8 @@ UploadResult PwncrackService::uploadHandshake(const char* filepath, const char* 
         LOG_W("PWNCRACK", "Clock not NTP/GPS-synced, skipping");
         return UploadResult::failed("time not synced");
     }
+    tls_upload::assertHeapPurgedForTls("pwncrack");
+
     if (tls_upload::heapTooLowForTls()) {
         showErrorToast("Low heap, try again");
         LOG_W("PWNCRACK", "Heap too low for TLS, skipping");
@@ -120,22 +125,44 @@ UploadResult PwncrackService::uploadHandshake(const char* filepath, const char* 
     }
 
     // Multipart body: text field "key" then file field "handshake" (.hc22000).
-    String boundary = "----EpicAdversaryBoundary";
-    String preamble = "--" + boundary + "\r\n";
-    preamble += "Content-Disposition: form-data; name=\"key\"\r\n\r\n";
-    preamble += String(apiKey) + "\r\n";
-    preamble += "--" + boundary + "\r\n";
-    preamble += "Content-Disposition: form-data; name=\"handshake\"; filename=\"" + ssid + ".hc22000\"\r\n";
-    preamble += "Content-Type: application/octet-stream\r\n\r\n";
-    String footer = "\r\n--" + boundary + "--\r\n";
+    // Stack-built (slice-0222) to avoid String churn inside the TLS window.
+    static constexpr const char* kBoundary = "----EpicAdversaryBoundary";
+    static constexpr const char* kFooter = "\r\n----EpicAdversaryBoundary--\r\n";
+    const size_t footerLen = std::strlen(kFooter);
 
-    size_t contentLength = preamble.length() + fileSize + footer.length();
+    char preamble[384];
+    const int preambleLen = std::snprintf(preamble, sizeof(preamble),
+        "--%s\r\n"
+        "Content-Disposition: form-data; name=\"key\"\r\n\r\n"
+        "%s\r\n"
+        "--%s\r\n"
+        "Content-Disposition: form-data; name=\"handshake\"; filename=\"%s.hc22000\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n",
+        kBoundary, apiKey, kBoundary, ssid.c_str());
+    if (preambleLen < 0 || static_cast<size_t>(preambleLen) >= sizeof(preamble)) {
+        client.stop();
+        LOG_E("PWNCRACK", "multipart preamble overflow (SSID/key too long?)");
+        showErrorToast("Preamble overflow");
+        return UploadResult::failed("preamble overflow");
+    }
 
-    client.print("POST /upload_handshake HTTP/1.1\r\n");
-    client.print("Host: " + String(PWNCRACK_HOST) + "\r\n");
-    client.print("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n");
-    client.print("Content-Length: " + String(contentLength) + "\r\n");
-    client.print("Connection: close\r\n\r\n");
+    const size_t contentLength = static_cast<size_t>(preambleLen) + fileSize + footerLen;
+
+    char request[320];
+    const int requestLen = std::snprintf(request, sizeof(request),
+        "POST /upload_handshake HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Content-Type: multipart/form-data; boundary=%s\r\n"
+        "Content-Length: %u\r\n"
+        "Connection: close\r\n\r\n",
+        PWNCRACK_HOST, kBoundary, static_cast<unsigned>(contentLength));
+    if (requestLen < 0 || static_cast<size_t>(requestLen) >= sizeof(request)) {
+        client.stop();
+        LOG_E("PWNCRACK", "HTTP request-line overflow");
+        showErrorToast("Request overflow");
+        return UploadResult::failed("request overflow");
+    }
+    client.print(request);
     client.print(preamble);
 
     // Reopen for streaming (TLS buffers already allocated, file was closed).
@@ -154,7 +181,7 @@ UploadResult PwncrackService::uploadHandshake(const char* filepath, const char* 
         return UploadResult::failed("upload failed");
     }
 
-    client.print(footer);
+    client.print(kFooter);
 
     // Read response.
     unsigned long timeout = millis();
@@ -168,41 +195,55 @@ UploadResult PwncrackService::uploadHandshake(const char* filepath, const char* 
         delay(10);
     }
 
-    String response = "";
+    // Fixed-size response accumulator (slice-0222): no String churn.
+    constexpr size_t kResponseBufMax = 2048;
+    static char response[kResponseBufMax];
+    size_t responseLen = 0;
     timeout = millis();
     while (client.connected() || client.available()) {
         if (client.available()) {
-            response += (char)client.read();
+            int c = client.read();
+            if (c < 0) continue;
+            if (responseLen < kResponseBufMax - 1) {
+                response[responseLen++] = static_cast<char>(c);
+            }
             timeout = millis();
+        } else if (millis() - timeout > 5000) {
+            break;
         } else {
-            if (millis() - timeout > 5000) break;
             delay(10);
         }
     }
+    response[responseLen] = '\0';
     client.stop();
 
-    // Parse HTTP status line.
+    // Parse HTTP status line: "HTTP/1.1 <code> ..."
     int httpCode = 0;
-    int sp = response.indexOf(' ');
-    if (sp != -1) httpCode = response.substring(sp + 1, sp + 4).toInt();
+    const char* sp = std::strchr(response, ' ');
+    if (sp != nullptr && responseLen >= static_cast<size_t>((sp - response) + 4)) {
+        httpCode = std::atoi(sp + 1);
+    }
 
-    LOG_D("PWNCRACK", "upload response: %s", response.c_str());
+    LOG_D("PWNCRACK", "upload response: %s", response);
 
     // Classify against the measured JSON contract, fail-closed (ADR-0148): accepted only on HTTP 200
-    // with a JSON {"success": true}. The body is everything past the header terminator; a missing
-    // terminator leaves it empty, which the classifier rejects. The full response is logged above, so
-    // an unrecognised reply keeps the capture at NOT_UPLOADED to retry instead of a silent false "sent".
-    int bodyStart = response.indexOf("\r\n\r\n");
-    String body = (bodyStart != -1) ? response.substring(bodyStart + 4) : String();
+    // with a JSON {"success": true}. Body is everything past the header terminator; absent terminator
+    // leaves body empty, which the classifier rejects. Full response is logged above, so an
+    // unrecognised reply keeps the capture at NOT_UPLOADED to retry.
+    const char* bodySep = std::strstr(response, "\r\n\r\n");
+    const char* body = bodySep ? bodySep + 4 : "";
+    const size_t bodyLen = bodySep
+        ? responseLen - static_cast<size_t>((bodySep - response) + 4)
+        : 0;
 
-    if (pwncrackUploadAccepted(httpCode, body.c_str(), body.length())) {
+    if (pwncrackUploadAccepted(httpCode, body, bodyLen)) {
         CaptureRegistry::getInstance().setPwncrackStatus(ssid.c_str(), WpaSecStatus::UPLOADED);
         if (!quiet) showSuccessToast("Sent to pwncrack!");
         return UploadResult::sent();
     }
 
     char msg[40];
-    snprintf(msg, sizeof(msg), "pwncrack err %d", httpCode);
+    std::snprintf(msg, sizeof(msg), "pwncrack err %d", httpCode);
     LOG_W("PWNCRACK", "upload rejected (HTTP %d) for %s", httpCode, filepath);
     showErrorToast(msg);
     return UploadResult::failed("server rejected");
@@ -228,6 +269,8 @@ int PwncrackService::fetchCrackedResults(bool quiet) {
         LOG_W("PWNCRACK", "Clock not NTP/GPS-synced — skipping results fetch");
         return 0;
     }
+
+    tls_upload::assertHeapPurgedForTls("pwncrack-fetch");
 
     WiFiClientSecure client;
     tls_upload::applyCaBundle(client);

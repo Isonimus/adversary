@@ -42,6 +42,24 @@ bool streamFile(WiFiClientSecure& client, File& file, size_t fileSize,
 bool heapTooLowForTls();
 
 /**
+ * @brief Fail-loud canvas-purge invariant for TLS entry points (slice-0222).
+ *
+ * The three upload services assume the caller has already called
+ * SystemManager::prepareForMemoryIntensiveTask() before invoking them (every
+ * current caller in captures_screen.cpp does). A future caller that skips the
+ * purge silently loses ~32 KB of contiguous heap at the TLS window; the only
+ * symptom is a soft-fail from heapTooLowForTls() with no attribution.
+ *
+ * Call this at the top of each service entry point. If the largest contiguous
+ * free block is below heap_policy::TLS_CONTIG_PURGE_FLOOR it logs ERROR naming
+ * the tag and calls prepareForMemoryIntensiveTask(true) as a self-heal.
+ * Restore stays the caller's job: a legitimately-wrapped caller never trips
+ * the oracle, and a bare caller gets the purge without a paired restore (same
+ * trade the slice-0221 NimBLE oracle makes).
+ */
+void assertHeapPurgedForTls(const char* tag);
+
+/**
  * @brief Configure a TLS client to validate the server against the embedded
  *        Mozilla root-CA bundle (replaces the old setInsecure()).
  *

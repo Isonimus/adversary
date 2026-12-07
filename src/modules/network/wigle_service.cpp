@@ -10,6 +10,8 @@
  */
 
 #include "wigle_service.h"
+#include <cstdio>
+#include <cstring>
 #include "../storage/settings_manager.h"
 #include "../../ui/components/toast_manager.h"
 #include "../../config/config.h"
@@ -133,6 +135,8 @@ bool WigleService::uploadCSV(const char* filepath) {
         return false;
     }
 
+    tls_upload::assertHeapPurgedForTls("WiGLE");
+
     // Gate on contiguous heap before allocating TLS buffers (fail fast / retry).
     if (tls_upload::heapTooLowForTls()) {
         showErrorToast("Low heap, try again");
@@ -155,24 +159,43 @@ bool WigleService::uploadCSV(const char* filepath) {
         return false;
     }
     
-    // Build multipart form data
-    String boundary = "----AdversaryWigleBoundary";
-    String header = "--" + boundary + "\r\n";
-    header += "Content-Disposition: form-data; name=\"file\"; filename=\"" + String(filename) + "\"\r\n";
-    header += "Content-Type: text/csv\r\n\r\n";
-    String footer = "\r\n--" + boundary + "--\r\n";
-    
-    size_t contentLength = header.length() + fileSize + footer.length();
-    
-    // Send HTTP request
-    client.print("POST " + String(WIGLE_UPLOAD_PATH) + " HTTP/1.1\r\n");
-    client.print("Host: " + String(WIGLE_HOST) + "\r\n");
-    client.print("Authorization: Basic " + String(apiKey) + "\r\n");
-    client.print("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n");
-    client.print("Content-Length: " + String(contentLength) + "\r\n");
-    client.print("Connection: close\r\n\r\n");
-    
-    // Send multipart header
+    // Build multipart form data (slice-0222: stack bufs, no heap churn at TLS window).
+    static constexpr const char* kBoundary = "----AdversaryWigleBoundary";
+    static constexpr const char* kFooter = "\r\n----AdversaryWigleBoundary--\r\n";
+    const size_t footerLen = std::strlen(kFooter);
+
+    char header[256];
+    const int headerLen = std::snprintf(header, sizeof(header),
+        "--%s\r\n"
+        "Content-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+        "Content-Type: text/csv\r\n\r\n",
+        kBoundary, filename);
+    if (headerLen < 0 || static_cast<size_t>(headerLen) >= sizeof(header)) {
+        client.stop();
+        LOG_E("WIGLE", "multipart header overflow (filename too long?)");
+        showErrorToast("Header overflow");
+        return false;
+    }
+
+    const size_t contentLength = static_cast<size_t>(headerLen) + fileSize + footerLen;
+
+    char request[384];
+    const int requestLen = std::snprintf(request, sizeof(request),
+        "POST %s HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Authorization: Basic %s\r\n"
+        "Content-Type: multipart/form-data; boundary=%s\r\n"
+        "Content-Length: %u\r\n"
+        "Connection: close\r\n\r\n",
+        WIGLE_UPLOAD_PATH, WIGLE_HOST, apiKey, kBoundary,
+        static_cast<unsigned>(contentLength));
+    if (requestLen < 0 || static_cast<size_t>(requestLen) >= sizeof(request)) {
+        client.stop();
+        LOG_E("WIGLE", "HTTP request-line overflow");
+        showErrorToast("Request overflow");
+        return false;
+    }
+    client.print(request);
     client.print(header);
     
     // Re-open file for streaming
@@ -192,8 +215,8 @@ bool WigleService::uploadCSV(const char* filepath) {
     }
 
     // Send footer
-    client.print(footer);
-    
+    client.print(kFooter);
+
     // Wait for response
     unsigned long timeout = millis();
     while (client.connected() && !client.available()) {
@@ -204,79 +227,83 @@ bool WigleService::uploadCSV(const char* filepath) {
         }
         delay(10);
     }
-    
-    // Read response
-    String response = "";
+
+    // Fixed-size response accumulator (slice-0222): no String churn.
+    constexpr size_t kResponseBufMax = 2048;
+    static char response[kResponseBufMax];
+    size_t responseLen = 0;
     timeout = millis();
     while (client.connected() || client.available()) {
         if (client.available()) {
-            response += (char)client.read();
+            int c = client.read();
+            if (c < 0) continue;
+            if (responseLen < kResponseBufMax - 1) {
+                response[responseLen++] = static_cast<char>(c);
+            } else {
+                break;  // response capped at 2 KB; header + JSON fits well under
+            }
             timeout = millis();
+        } else if (millis() - timeout > 5000) {
+            break;
         } else {
-            if (millis() - timeout > 5000) break;
             delay(10);
         }
-        // Limit response buffer to prevent OOM
-        if (response.length() > 2048) break;
     }
+    response[responseLen] = '\0';
     client.stop();
-    
-    LOG_D("WIGLE", "Response received: %s", response.substring(0, 500).c_str());
-    
-    // Check for success
+
+    LOG_D("WIGLE", "Response received: %.500s", response);
+
     // WiGLE API v2 returns JSON: {"success": true, ...}
-    bool success = false;
-    
-    if (response.indexOf("\"success\":true") != -1 || 
-        response.indexOf("\"success\": true") != -1) {
-        success = true;
+    const bool success =
+        std::strstr(response, "\"success\":true") != nullptr ||
+        std::strstr(response, "\"success\": true") != nullptr;
+
+    const bool http200 =
+        std::strncmp(response, "HTTP/1.1 200", 12) == 0 ||
+        std::strncmp(response, "HTTP/1.0 200", 12) == 0;
+
+    if (http200 && success) {
+        createSidecar(filename);
+        WiFiConnection::getInstance().disconnect();
+        showSuccessToast("Uploaded to WiGLE!");
+        return true;
     }
-    
-    // Also check HTTP status code
-    if (response.startsWith("HTTP/1.1 200") || response.startsWith("HTTP/1.0 200")) {
-        // 200 OK with success in body
-        if (success) {
-            createSidecar(filename);
-            WiFiConnection::getInstance().disconnect();
-            showSuccessToast("Uploaded to WiGLE!");
-            return true;
-        }
-    }
-    
-    // Handle errors
+
     // Extract body for error message
-    int bodyStart = response.indexOf("\r\n\r\n");
-    if (bodyStart != -1) {
-        String body = response.substring(bodyStart + 4);
-        body.trim();
-        
-        LOG_D("WIGLE", "Response body: %s", body.substring(0, 500).c_str());
-        
-        // Try to extract error message
-        int msgStart = body.indexOf("\"message\":");
-        if (msgStart != -1) {
-            int quoteStart = body.indexOf('"', msgStart + 10);
-            int quoteEnd = body.indexOf('"', quoteStart + 1);
-            if (quoteStart >= 0 && quoteEnd > quoteStart) {
-                String errMsg = body.substring(quoteStart + 1, quoteEnd);
-                if (errMsg.length() > 35) errMsg = errMsg.substring(0, 32) + "...";
-                showErrorToast(errMsg.c_str());
+    const char* bodySep = std::strstr(response, "\r\n\r\n");
+    if (bodySep != nullptr) {
+        const char* body = bodySep + 4;
+        LOG_D("WIGLE", "Response body: %.500s", body);
+
+        const char* msgKey = std::strstr(body, "\"message\":");
+        if (msgKey != nullptr) {
+            const char* q1 = std::strchr(msgKey + 10, '"');
+            const char* q2 = q1 ? std::strchr(q1 + 1, '"') : nullptr;
+            if (q1 != nullptr && q2 != nullptr && q2 > q1 + 1) {
+                char errMsg[40];
+                const size_t n = static_cast<size_t>(q2 - (q1 + 1));
+                std::snprintf(errMsg, sizeof(errMsg), "%.*s%s",
+                              static_cast<int>(n > 35 ? 32 : n), q1 + 1,
+                              n > 35 ? "..." : "");
+                showErrorToast(errMsg);
                 return false;
             }
         }
     }
-    
-    // Check for auth errors
-    if (response.startsWith("HTTP/1.1 401") || response.startsWith("HTTP/1.0 401")) {
+
+    if (std::strncmp(response, "HTTP/1.1 401", 12) == 0 ||
+        std::strncmp(response, "HTTP/1.0 401", 12) == 0) {
         showErrorToast("Invalid WiGLE key");
         return false;
     }
-    
-    if (response.startsWith("HTTP/1.1 429") || response.startsWith("HTTP/1.0 429")) {
+
+    if (std::strncmp(response, "HTTP/1.1 429", 12) == 0 ||
+        std::strncmp(response, "HTTP/1.0 429", 12) == 0) {
         showErrorToast("Rate limited");
         return false;
     }
-    
+
     showErrorToast("Upload failed");
     return false;
 #else

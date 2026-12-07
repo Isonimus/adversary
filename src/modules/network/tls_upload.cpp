@@ -12,6 +12,7 @@
 #include <esp_heap_caps.h>
 #include "../../core/heap_policy.h"
 #include "../system/time_manager.h"
+#include "../system/system_manager.h"
 #include "utils/log.h"
 
 // Default Mozilla root-CA bundle embedded in the precompiled mbedTLS lib
@@ -30,6 +31,18 @@ static size_t largestFreeBlock() {
 
 bool heapTooLowForTls() {
     return largestFreeBlock() < heap_policy::MIN_CONTIG_FOR_TLS;
+}
+
+void assertHeapPurgedForTls(const char* tag) {
+    const size_t largest = largestFreeBlock();
+    if (largest >= heap_policy::TLS_CONTIG_PURGE_FLOOR) {
+        return;
+    }
+    LOG_E("TLS",
+          "[%s] entered with largest contig %u < %u; purging canvas as safety net",
+          tag ? tag : "?", (unsigned)largest,
+          (unsigned)heap_policy::TLS_CONTIG_PURGE_FLOOR);
+    SystemManager::getInstance().prepareForMemoryIntensiveTask(/*purgeCanvas=*/true);
 }
 
 void applyCaBundle(WiFiClientSecure& client) {

@@ -4,10 +4,13 @@
  */
 
 #include "wpasec_service.h"
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include "../storage/settings_manager.h"
 #include "../storage/capture_registry.h"
 #include "tls_upload.h"
+#include "wpasec_response.h"
 
 #ifndef ESP32
 #include "../../test/common/arduino_mocks.h"
@@ -104,6 +107,11 @@ UploadResult WpaSecService::uploadHandshake(const char* filepath, const char* ss
         return UploadResult::failed("time not synced");
     }
 
+    // Fail-loud canvas-purge invariant: a caller that skipped
+    // prepareForMemoryIntensiveTask will have the canvas resident here; the oracle
+    // logs ERROR + self-heals. A legitimate wrapped caller never trips this.
+    tls_upload::assertHeapPurgedForTls("WPA-SEC");
+
     // Gate on contiguous heap before allocating TLS buffers, so we fail fast
     // (and leave the file for retry) instead of dying part-way through connect().
     if (tls_upload::heapTooLowForTls()) {
@@ -124,24 +132,43 @@ UploadResult WpaSecService::uploadHandshake(const char* filepath, const char* ss
         return UploadResult::failed("connection failed");
     }
     
-    // Build multipart form data
-    String boundary = "----EpicAdversaryBoundary";
-    String header = "--" + boundary + "\r\n";
-    header += "Content-Disposition: form-data; name=\"file\"; filename=\"" + String(filename) + "\"\r\n";
-    header += "Content-Type: application/octet-stream\r\n\r\n";
-    String footer = "\r\n--" + boundary + "--\r\n";
-    
-    size_t contentLength = header.length() + fileSize + footer.length();
-    
-    // Send HTTP request
-    client.print("POST / HTTP/1.1\r\n");
-    client.print("Host: " + String(WPASEC_HOST) + "\r\n");
-    client.print("Cookie: key=" + String(apiKey) + "\r\n");
-    client.print("Content-Type: multipart/form-data; boundary=" + boundary + "\r\n");
-    client.print("Content-Length: " + String(contentLength) + "\r\n");
-    client.print("Connection: close\r\n\r\n");
-    
-    // Send multipart header
+    // Build multipart form data (slice-0222: stack bufs, no heap churn at the TLS window).
+    static constexpr const char* kBoundary = "----EpicAdversaryBoundary";
+    static constexpr const char* kFooter = "\r\n----EpicAdversaryBoundary--\r\n";
+    const size_t footerLen = std::strlen(kFooter);
+
+    char header[256];
+    const int headerLen = std::snprintf(header, sizeof(header),
+        "--%s\r\n"
+        "Content-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+        "Content-Type: application/octet-stream\r\n\r\n",
+        kBoundary, filename);
+    if (headerLen < 0 || static_cast<size_t>(headerLen) >= sizeof(header)) {
+        client.stop();
+        LOG_E("WPASEC", "multipart header overflow (filename too long?)");
+        showErrorToast("Header overflow");
+        return UploadResult::failed("header overflow");
+    }
+
+    const size_t contentLength = static_cast<size_t>(headerLen) + fileSize + footerLen;
+
+    // Build the HTTP request line + headers in one stack buffer, one write.
+    char request[384];
+    const int requestLen = std::snprintf(request, sizeof(request),
+        "POST / HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Cookie: key=%s\r\n"
+        "Content-Type: multipart/form-data; boundary=%s\r\n"
+        "Content-Length: %u\r\n"
+        "Connection: close\r\n\r\n",
+        WPASEC_HOST, apiKey, kBoundary, static_cast<unsigned>(contentLength));
+    if (requestLen < 0 || static_cast<size_t>(requestLen) >= sizeof(request)) {
+        client.stop();
+        LOG_E("WPASEC", "HTTP request-line overflow");
+        showErrorToast("Request overflow");
+        return UploadResult::failed("request overflow");
+    }
+    client.print(request);
     client.print(header);
     
     // Reopen file for streaming (SSL is already allocated, file was closed earlier)
@@ -164,8 +191,8 @@ UploadResult WpaSecService::uploadHandshake(const char* filepath, const char* ss
     }
 
     // Send footer
-    client.print(footer);
-    
+    client.print(kFooter);
+
     // Wait for response
     unsigned long timeout = millis();
     while (client.connected() && !client.available()) {
@@ -177,96 +204,91 @@ UploadResult WpaSecService::uploadHandshake(const char* filepath, const char* ss
         }
         delay(10);
     }
-    
-    // Read response (Robust Loop)
-    String response = "";
+
+    // Fixed-size response accumulator (slice-0222): no String churn in the TLS window.
+    // 2 KB covers every observed hcxpcapngtool summary the server echoes.
+    constexpr size_t kResponseBufMax = 2048;
+    static char response[kResponseBufMax];
+    size_t responseLen = 0;
     timeout = millis();
     while (client.connected() || client.available()) {
         if (client.available()) {
-            response += (char)client.read();
-            timeout = millis(); // Reset timeout on data
+            int c = client.read();
+            if (c < 0) continue;
+            if (responseLen < kResponseBufMax - 1) {
+                response[responseLen++] = static_cast<char>(c);
+            }
+            timeout = millis();
+        } else if (millis() - timeout > 5000) {
+            break;
         } else {
-            if (millis() - timeout > 5000) break; // 5s timeout for next chunk
             delay(10);
         }
     }
+    response[responseLen] = '\0';
     client.stop();
-    
-    // Check for success indicators from WPA-SEC/hcxpcapngtool
-    // - "Uploaded" - direct upload success
-    // - "already in database" - file was already processed
-    // - "EAPOL pairs written" - hcxpcapngtool extracted handshake successfully
-    // Status is persisted to the BSSID-keyed manifest via the registry
-    
+
     // Status is keyed by the capture SSID passed in by the caller (ADR-0141), so a
     // sanitized filename cannot desync it from the display-SSID registry record.
-    String ssid(ssidArg ? ssidArg : "");
-    
-    // 1. Duplicate
-    if (response.indexOf("already in database") != -1) {
-        CaptureRegistry::getInstance().setWpaSecStatus(ssid.c_str(), WpaSecStatus::UPLOADED);
-        if (!deferCleanup) {
-            CaptureRegistry::getInstance().rescanSummaries();
-            WiFiConnection::getInstance().disconnect();  // Keep STA mode for scanner
-            showToast("Already uploaded");
-        }
-        return UploadResult::already();
-    }
+    const char* ssid = ssidArg ? ssidArg : "";
 
-    // 2. No valid handshakes found by server
-    if (response.indexOf("No valid handshakes") != -1 ||
-        response.indexOf("0 EAPOL pairs written") != -1) {
-        CaptureRegistry::getInstance().setWpaSecStatus(ssid.c_str(), WpaSecStatus::INVALID);
-        if (!deferCleanup) {
-            CaptureRegistry::getInstance().rescanSummaries();
-            WiFiConnection::getInstance().disconnect();  // Keep STA mode for scanner
-        }
-        LOG_W("WPASEC", "upload: server found no valid handshakes in %s", filepath);
-        showErrorToast("No valid handshakes");
-        return UploadResult::failed("no valid handshakes");
-    }
-
-    // 3. Success (New upload). The server pipes back hcxpcapngtool's summary; a
-    // PMKID-only / partial capture is accepted (PMKID extracted) but never says
-    // "Uploaded" or "EAPOL pairs written" — recognise the written PMKID too, or
-    // it stays NOT_UPLOADED (red) and gets re-uploaded forever.
-    if (response.indexOf("Uploaded") != -1 ||
-        response.indexOf("EAPOL pairs written") != -1 ||
-        response.indexOf("PMKID written to 22000 hash file") != -1) {
-        CaptureRegistry::getInstance().setWpaSecStatus(ssid.c_str(), WpaSecStatus::UPLOADED);
-        if (!deferCleanup) {
-            CaptureRegistry::getInstance().rescanSummaries();
-            WiFiConnection::getInstance().disconnect();  // Keep STA mode for scanner
-            showSuccessToast("Uploaded to WPA-SEC!");
-        }
-        return UploadResult::sent();
-    }
-
-    // Extract error message from response body
-    int bodyStart = response.indexOf("\r\n\r\n");
-    if (bodyStart != -1) {
-        String body = response.substring(bodyStart + 4);
-        body.trim();
-        
-        // Skip chunked encoding length if present (e.g. "37\n")
-        int newlinePos = body.indexOf('\n');
-        if (newlinePos > 0 && newlinePos < 5) {
-            body = body.substring(newlinePos + 1);
-            body.trim();
-        }
-        if (body.length() > 0) {
-            // Full unrecognised response to serial for debugging the failure.
-            LOG_W("WPASEC", "unhandled API response: %s", body.c_str());
-
-            // Truncate for toast display only
-            String toastMsg = body;
-            if (toastMsg.length() > 40) {
-                toastMsg = toastMsg.substring(0, 37) + "...";
+    const WpaSecVerdict verdict = wpaSecClassifyResponse(response, responseLen);
+    switch (verdict) {
+        case WpaSecVerdict::Duplicate:
+            CaptureRegistry::getInstance().setWpaSecStatus(ssid, WpaSecStatus::UPLOADED);
+            if (!deferCleanup) {
+                CaptureRegistry::getInstance().rescanSummaries();
+                WiFiConnection::getInstance().disconnect();
+                showToast("Already uploaded");
             }
-            showErrorToast(toastMsg.c_str());
+            return UploadResult::already();
+
+        case WpaSecVerdict::InvalidNoHandshakes:
+            CaptureRegistry::getInstance().setWpaSecStatus(ssid, WpaSecStatus::INVALID);
+            if (!deferCleanup) {
+                CaptureRegistry::getInstance().rescanSummaries();
+                WiFiConnection::getInstance().disconnect();
+            }
+            LOG_W("WPASEC", "upload: server found no valid handshakes in %s", filepath);
+            showErrorToast("No valid handshakes");
+            return UploadResult::failed("no valid handshakes");
+
+        case WpaSecVerdict::UploadedNew:
+        case WpaSecVerdict::UploadedPmkidOnly:
+            CaptureRegistry::getInstance().setWpaSecStatus(ssid, WpaSecStatus::UPLOADED);
+            if (!deferCleanup) {
+                CaptureRegistry::getInstance().rescanSummaries();
+                WiFiConnection::getInstance().disconnect();
+                showSuccessToast("Uploaded to WPA-SEC!");
+            }
+            return UploadResult::sent();
+
+        case WpaSecVerdict::UnrecognisedServerError:
+            break;
+    }
+
+    // Extract a body excerpt for the toast + serial, in a stack buffer.
+    const char* bodySep = std::strstr(response, "\r\n\r\n");
+    if (bodySep != nullptr) {
+        const char* body = bodySep + 4;
+        while (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n') ++body;
+
+        // Skip chunked-encoding length line if present (e.g. "37\n").
+        const char* nl = std::strchr(body, '\n');
+        if (nl != nullptr && (nl - body) > 0 && (nl - body) < 5) {
+            body = nl + 1;
+            while (*body == ' ' || *body == '\t' || *body == '\r' || *body == '\n') ++body;
+        }
+
+        if (*body != '\0') {
+            LOG_W("WPASEC", "unhandled API response: %s", body);
+            char toastMsg[48];
+            std::snprintf(toastMsg, sizeof(toastMsg), "%.44s%s", body,
+                          std::strlen(body) > 44 ? "..." : "");
+            showErrorToast(toastMsg);
         }
     }
-    
+
     return UploadResult::failed("server error");
 #else
     (void)filepath;
@@ -291,6 +313,9 @@ int WpaSecService::fetchCrackedResults() {
         LOG_W("WPASEC", "Clock not NTP/GPS-synced — skipping results fetch");
         return 0;
     }
+
+    // Canvas-purge invariant (slice-0222): fetch path also opens a TLS client.
+    tls_upload::assertHeapPurgedForTls("WPA-SEC-fetch");
 
     // Validated HTTPS: HTTPClient over a WiFiClientSecure that checks the server
     // cert against the embedded root-CA bundle (client must outlive http).
