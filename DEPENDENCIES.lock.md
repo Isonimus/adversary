@@ -25,7 +25,18 @@ listed here, that is drift — investigate before trusting the build.
   below predates the latest release tag, so a release can't be cut on an unverified
   snapshot (slice-0080). Keeping this stamp current on every release keeps the gate green.
 
-Last verified: 2026-12-07: native 1484/1484, cardputer + m5stick builds SUCCESS.
+Last verified: 2026-12-07 (v0.13.1 cut): native 1480/1480, cardputer + m5stick
+builds SUCCESS. Cardputer RAM 70,896 B / Flash 2,648,355 B; m5stick RAM
+72,280 B / Flash 2,617,015 B. No dependency changes since the 2026-12-07
+slice-0228 stamp; the native count dropped 1484 -> 1480 as slice-0229 removed
+one WpaSecCache test and slice-0230 removed the four-test
+`test_portal_template` suite with the dead class. Re-resolved all three envs
+at release time: trees below unchanged.
+
+Prior stamp: 2026-12-07 (slice-0228): native 1484/1484. Captured here because
+the v0.1.4 bump narrative below is still the standing explanation for the
+current resolved tree.
+
 Re-resolved all three envs after the owned-libs pin bump
 `Isonimus/esp32-arduino-adv-libs v0.1.1 -> v0.1.4` (slice-0228), which adopts
 the TinyUSB-slim overlay disabling seven unused device-class drivers

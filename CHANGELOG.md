@@ -7,6 +7,25 @@ releases, this can be replaced by a git-tag-generated changelog.
 ---
 
 
+## 2026-12-07 (v0.13.1)
+
+Codename: **LEAN AND LOUD**. Patch release on top of the v0.13.0 LAN recon work: a memory-reclaim audit cycle, a stability-hardening pass, and the LAN recon tail. Cumulative ~28 KB boot-RAM reclaimed and a largest-contiguous slab back above the v0.11.0 clean-boot floor (slice-0228 measured 114 KB, ~12 KB above the pin). No new user-visible features; this is "same firmware, lighter and louder" on fail-loud invariants.
+
+- **TinyUSB device stack slimmed via overlay.** Adopted `Isonimus/esp32-arduino-adv-libs v0.1.4` with seven unused TinyUSB device-class drivers disabled (CDC-NCM, DFU/DFU-RT, MIDI, Vendor, Video, Bluetooth, USBTMC). -15.9 KB boot `.bss` on cardputer; m5stick unchanged (no USB-OTG). The one USB-HID consumer (BadUSB) still links. (slice-0228)
+- **TrafficProxy, Ook/Ir buffers, upload buffers, and radio-screen vectors free on exit.** Four singleton-owned heaps that previously stayed sized at historical peak now release on screen-hide or stop; one upload path moved from heap to stack. (slice-0223, slice-0225, slice-0226, slice-0227)
+- **Dead code deleted.** `WpaSecCache` and `PortalTemplateManager` were both linker-dead one-caller singletons; removed outright along with their unit-test suites. The `[deferred]` Marauder-portal ledger note updated to point at the live `ap::ArduinoCaptivePortal` path for whoever picks it up. (slice-0229, slice-0230)
+- **WiFi + BLE scanner capacity actually released.** Scanner result vectors now `shrink_to_fit()` on clear, not just `.clear()`; stale capacity no longer pins KB of heap after a dense scan. (slice-0216, slice-0217)
+- **NimBLE release oracle, Serial mutex, canvas-purge opt-in.** Three fail-loud fixes: a release-ordering oracle for NimBLE teardown that catches the "radio kept running after last client" class at the source, a Serial mutex that stops log-line interleaving under concurrent task writes, and a canvas-purge opt-in that keeps the 40 KB slab available for TLS when the caller declares the purge. (slice-0219, slice-0220, slice-0221)
+- **String churn at the TLS window.** The WPA-SEC / pwncrack / WiGLE upload path now uses `char[]` buffers and a pure classifier (`strstr` + priority), replacing `String` concatenation that had been fragmenting the heap right at the TLS session window. 13 native tests pin every marker + priority. (slice-0222)
+- **`NetworkEntry` repacked, `RfidAudit` frees on hide.** Wardriving `NetworkEntry` reordered doubles → u32 → float → char[] → u8 → bool, packing 88 → 80 B/entry (compile-time `static_assert` guards the layout). `RfidScreen::hide()` resets the audit `unique_ptr` so its ~1.4 KB result vector frees when the operator leaves, not on the next re-entry. (slice-0230)
+- **LAN recon tail: IRAM pin, queue-drop audit, teardown silence, UX cleanups.** Three slices that could have been in v0.13.0 but landed after the tag: sniffer helpers pinned to IRAM to kill wake-latency jitter, the teardown log noise filtered at the vprintf layer so a clean exit does not smear the console, and operator-facing wording / state polish on the LAN recon idle screen. (slice-0212, slice-0213, slice-0215)
+- **`autoConnect()` pre-scan.** The dashboard's known-network autoConnect now runs its own active scan before the connect attempt, so a stale join to the last-seen BSSID does not fail silently when the AP has moved. (slice-0218)
+
+Measurement: cardputer env ended at 70,896 B boot `.bss` / 2,648,355 B flash; m5stick at 72,280 B / 2,617,015 B. Native test suite moved 1455 → 1480: +13 for slice-0222's upload classifier, +16 for other incidental hardening, -4 for slice-0230's deleted portal-template suite.
+
+Known gap, still parked to v0.14.0 (unchanged from v0.13.0): the ARP sniffer does not filter on BSSID / ToDS / addr3, and `ingestArpReply` does not check SPA-in-subnet. This stays a v0.14.0 theme item along with the SessionRecorder build-out.
+
+
 ## 2026-12-06 (v0.13.0)
 
 Codename: **KNOWING THE WIRE**. LAN recon stops lying about the wire it is on. A 2026-12-05 adversarial pre-ship review turned up ten release-blockers (five A-grade parsers / lifecycle, five C-grade observability / fail-loud); a 2026-12-06 final pass turned up three more. All thirteen closed in slices 0198-0211, with the fail-loud invariants of CLAUDE.md now actually enforced on the LAN recon surface.
