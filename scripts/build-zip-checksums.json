@@ -2,6 +2,6 @@
   "_comment": "Expected SHA256 of the third-party patched build ZIPs pinned by URL in platformio.ini. Verified by scripts/lint-build-zip-integrity.mjs (ADR-0125). On a pin change, re-fetch the asset, recompute its hash, and update the matching entry in the same commit.",
   "checksums": {
     "https://github.com/pioarduino/platform-espressif32/releases/download/55.03.34/platform-espressif32.zip": "sha256:16ba6095ed92eef98cb497df281bdcdf4cb4cd2f7d40671fb19df17f98517bb1",
-    "https://github.com/Isonimus/esp32-arduino-adv-libs/releases/download/v0.1.1/adv-esp32-arduino-libs-v5.5-20261115-e68e301.zip": "sha256:844810ba7725142c3f7d5121bf954af6fdb80c8b33ca09c99be0aa8e0c3df64f"
+    "https://github.com/Isonimus/esp32-arduino-adv-libs/releases/download/v0.1.4/adv-esp32-arduino-libs-v5.5-20261207-e68e301.zip": "sha256:1a5a1db53c864a7745f08b5526e1b847b57f0dbfa0d134d67324f72a830c245a"
   }
 }

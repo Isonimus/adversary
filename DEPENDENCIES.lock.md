@@ -25,20 +25,26 @@ listed here, that is drift — investigate before trusting the build.
   below predates the latest release tag, so a release can't be cut on an unverified
   snapshot (slice-0080). Keeping this stamp current on every release keeps the gate green.
 
-Last verified: 2026-12-06: native 1455/1455, cardputer + m5stick builds SUCCESS.
-Re-resolved all three envs for the v0.13.0 release cut (LAN recon hardening:
-slices 0198-0211 close the five A-blockers and five C-blockers from the
-2026-12-05 adversarial pre-ship review plus the three final-pass findings
-on 2026-12-06). The owned Isonimus/esp32-arduino-adv-libs v0.1.1 drop-in URL
-is unchanged, and the pinned ZIP SHA256 in `scripts/build-zip-checksums.json`
-still matches; its package manifest reports the version string as
-`5.5.1+sha.8410210c9a0` (same upstream ESP-IDF commit, same
-`ieee80211_raw_frame_sanity_check` WEAK overlay). Library trees in all three
-envs are identical to the prior v0.12.0 snapshot (zero drift). Native count
-moved 1214 to 1455 over the 0.12.0 to 0.13.0 cycle: +2 for slice-0205's host
-table saturation cases, +4 for slice-0208's whitelist codec hardening, the
-remainder across incidental LAN recon parser and probe coverage added
-through the review cycle.
+Last verified: 2026-12-07: native 1484/1484, cardputer + m5stick builds SUCCESS.
+Re-resolved all three envs after the owned-libs pin bump
+`Isonimus/esp32-arduino-adv-libs v0.1.1 -> v0.1.4` (slice-0228), which adopts
+the TinyUSB-slim overlay disabling seven unused device-class drivers
+(`esp32-adv-libs:ADR-0032` + `esp32-adv-libs:slice-0033` +
+`esp32-adv-libs:slice-0034`). Intermediate tags v0.1.2 and v0.1.3 were
+skipped: v0.1.2 added the L2TAP VFS which is parked behind the Phase 2/3
+LAN work (slice-0178), and v0.1.3 shipped the TinyUSB slim with one missed
+flag (full-DFU class) measured against its own artifact and corrected in
+v0.1.4. The bump reclaims ~15.9 KB of boot `.bss` (cardputer env: RAM
+26.5% -> 21.6%, Flash 2,663,127 -> 2,649,339; measured on-device
+`HEAP,post_setup` 157,336 free / 114,676 largest contiguous, ~12 KB above
+the CLAUDE.md-recorded v0.11.0 clean-boot floor). The new ZIP SHA256
+(`1a5a1db5...845a`) is pinned in `scripts/build-zip-checksums.json`; package
+manifest still reports upstream `5.5.1+sha.8410210c9a0` (same ESP-IDF
+commit, same `ieee80211_raw_frame_sanity_check` WEAK overlay from patch #1).
+m5stick build unchanged (ESP32 has no USB-OTG peripheral so TinyUSB device
+classes don't link there). Native count moved 1455 to 1484 over 2026-12-06
+to 2026-12-07 cycle: +13 for slice-0222's WPA-SEC/pwncrack/WiGLE
+String-to-char-buf classifier, +16 for other incidental hardening.
 
 Note on the shared package cache: `pio pkg list -e native` can report
 `framework-arduinoespressif32 @ 3.3.7` because resolving the host `native` platform pings
@@ -121,7 +127,7 @@ Pinned by exact release-ZIP URL in `platformio.ini`; resolved versions:
 ```
 platform  espressif32                       @ 55.3.34
           framework-arduinoespressif32      @ 3.3.4
-          framework-arduinoespressif32-libs @ 5.5.1+sha.8410210c9a0  (Isonimus/esp32-arduino-adv-libs v0.1.1 drop-in; libnet80211.a ships ieee80211_raw_frame_sanity_check WEAK)
+          framework-arduinoespressif32-libs @ 5.5.1+sha.8410210c9a0  (Isonimus/esp32-arduino-adv-libs v0.1.4 drop-in; libnet80211.a ships ieee80211_raw_frame_sanity_check WEAK; seven TinyUSB device-class drivers disabled via overlay)
 tools     tool-esptoolpy                    @ 5.1.0
           tool-dfuutil-arduino              @ 1.11.0
           tool-mkfatfs                      @ 2.0.1
