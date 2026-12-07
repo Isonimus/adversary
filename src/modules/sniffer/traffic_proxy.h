@@ -259,7 +259,7 @@ public:
     
 private:
     TrafficProxy();
-    ~TrafficProxy() = default;
+    ~TrafficProxy();
     TrafficProxy(const TrafficProxy&) = delete;
     TrafficProxy& operator=(const TrafficProxy&) = delete;
     
@@ -295,7 +295,11 @@ private:
     size_t httpCount_ = 0;
     
     std::vector<const char*> uniqueDomains_;
-    char domainStorage_[MAX_UNIQUE_DOMAINS][64];
+    // Lazy-heap slab (slice-0227): 6400 B, allocated in allocateBuffers() at start(),
+    // released in deallocateBuffers() at stop(). Row syntax domainStorage_[i] still works
+    // against char(*)[64]. uniqueDomains_ holds pointers into this slab; its clear() in
+    // deallocateBuffers() runs before the delete[] to break the dangling-pointer link.
+    char (*domainStorage_)[64] = nullptr;
     size_t domainCount_ = 0;
     
     // Callbacks

@@ -484,13 +484,19 @@ void TrafficProxy::processHTTPPacket(const uint8_t* data, uint16_t len, const ui
 // =============================================================================
 
 void TrafficProxy::addUniqueDomain(const char* domain) {
+    // Fail-loud if the slab is not live (slice-0227: addUniqueDomain must only run
+    // between start()/stop(), i.e. with allocateBuffers() having run).
+    if (!domainStorage_) {
+        LOG_W("PROXY", "addUniqueDomain called with domainStorage_ not allocated");
+        return;
+    }
     // Check if already tracked
     for (size_t i = 0; i < domainCount_; i++) {
         if (strcmp(domainStorage_[i], domain) == 0) {
             return;  // Already exists
         }
     }
-    
+
     // Add new domain
     if (domainCount_ < MAX_UNIQUE_DOMAINS) {
         strncpy(domainStorage_[domainCount_], domain, 63);
@@ -817,22 +823,36 @@ void TrafficProxy::allocateBuffers() {
     dnsQueries_.resize(MAX_DNS_QUERIES);
     httpCaptures_.resize(MAX_HTTP_CAPTURES);
     uniqueDomains_.reserve(MAX_UNIQUE_DOMAINS);
+    // 6400 B contiguous slab for the unique-domain name storage; previously an inline
+    // fixed array that lived in the singleton continuously (slice-0227).
+    if (!domainStorage_) {
+        domainStorage_ = new char[MAX_UNIQUE_DOMAINS][64];
+    }
 }
 
 void TrafficProxy::deallocateBuffers() {
     LOG_D("PROXY", "Releasing buffers...");
-    
+
     dnsQueries_.clear();
     dnsQueries_.shrink_to_fit();
-    
+
     httpCaptures_.clear();
     httpCaptures_.shrink_to_fit();
-    
+
+    // Clear uniqueDomains_ BEFORE freeing domainStorage_ so the pointers it holds
+    // into the slab are gone before the slab is (slice-0227).
     uniqueDomains_.clear();
     uniqueDomains_.shrink_to_fit();
-    
+    domainCount_ = 0;
+    delete[] domainStorage_;
+    domainStorage_ = nullptr;
+
     clientTraffic_.clear(); // Also clear per-client tracking to save RAM
     // Note: map doesn't have shrink_to_fit but clearing it releases node memory
+}
+
+TrafficProxy::~TrafficProxy() {
+    delete[] domainStorage_;
 }
 
 } // namespace adversary
