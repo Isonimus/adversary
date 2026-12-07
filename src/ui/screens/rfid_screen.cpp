@@ -82,6 +82,10 @@ void RfidScreen::hide() {
     m_active = false;
     m_manager.deactivate();
     m_manager.clearTag();
+    // Free the last audit's ~1.4 KB m_results vector on hide instead of on the next
+    // show() rebuild. show() always constructs a fresh RfidAudit, so no state is lost
+    // (slice-0230).
+    m_audit.reset();
 }
 
 void RfidScreen::update() {

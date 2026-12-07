@@ -64,37 +64,44 @@ constexpr RadioMode nextRadioMode(RadioMode current) {
 
 /**
  * @brief Single network entry with GPS data
+ *
+ * Fields are ordered doubles -> u32 -> float -> char[] -> u8 -> bool to pack to
+ * 80 B on xtensa (88 B pre-slice-0230; the previous layout burned ~8 B of padding
+ * ahead of the two GPS doubles). See the static_assert below.
  */
 struct NetworkEntry {
+    // GPS data (from first sighting with valid fix) - 8-byte-aligned block first.
+    double latitude;            ///< Decimal degrees (-90 to +90)
+    double longitude;           ///< Decimal degrees (-180 to +180)
+
+    uint32_t firstSeenMs;       ///< millis() when first detected
+    uint32_t lastSeenMs;        ///< millis() when last detected
+
+    float altitude;             ///< Meters above sea level
+
     char ssid[33];              ///< Network SSID / BLE device name (null-terminated)
     uint8_t bssid[6];           ///< MAC address / BLE BD_ADDR (deduplication key)
+
     int8_t rssi;                ///< Best signal strength seen (dBm)
     uint8_t channel;            ///< WiFi channel (1-14); 0 for BLE (WiGLE convention)
     uint8_t encryptionType;     ///< Security type (from WiFi.h constants); unused for BLE
     ObservationType type;       ///< Observation source (selects the WiGLE row shape)
-    
-    // GPS data (from first sighting with valid fix)
-    double latitude;            ///< Decimal degrees (-90 to +90)
-    double longitude;           ///< Decimal degrees (-180 to +180)
-    float altitude;             ///< Meters above sea level
     uint8_t satellites;         ///< GPS satellites at capture time
-    
-    uint32_t firstSeenMs;       ///< millis() when first detected
-    uint32_t lastSeenMs;        ///< millis() when last detected
+
     uint16_t seenCount;         ///< Number of times seen in scans
     bool hasGPS;                ///< GPS data is valid
-    
+
     NetworkEntry()
-        : rssi(-100)
+        : latitude(0.0)
+        , longitude(0.0)
+        , firstSeenMs(0)
+        , lastSeenMs(0)
+        , altitude(0.0f)
+        , rssi(-100)
         , channel(0)
         , encryptionType(0)
         , type(ObservationType::WIFI)
-        , latitude(0.0)
-        , longitude(0.0)
-        , altitude(0.0f)
         , satellites(0)
-        , firstSeenMs(0)
-        , lastSeenMs(0)
         , seenCount(0)
         , hasGPS(false)
     {
@@ -102,6 +109,11 @@ struct NetworkEntry {
         memset(bssid, 0, sizeof(bssid));
     }
 };
+
+static_assert(sizeof(NetworkEntry) == 80,
+              "NetworkEntry packs to 80 B on xtensa (slice-0230); a new field has "
+              "re-introduced padding - reorder to keep the 80 B layout or update the "
+              "slice.");
 
 /**
  * @brief Active wardriving session state
