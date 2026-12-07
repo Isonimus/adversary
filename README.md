@@ -215,6 +215,24 @@ honesty, and Cardputer-native polish**.
 > [!NOTE]
 > The architecture is designed to support both boards via the HAL, but active development and hardware testing target the Cardputer.
 
+### Cardputer variants: original vs ADV
+
+Both Cardputer variants run the **same firmware image** and ship the same feature set.
+They differ only in how the keyboard is wired, which matters once you attach a radio cap
+whose chip-select lines share GPIOs with the keyboard matrix.
+
+| | Cardputer (StampS3) | Cardputer ADV |
+|---|---|---|
+| Keyboard path | GPIO matrix (G8/G9/G11 columns, G3-G7/G13/G15 rows) | TCA8418 I2C expander |
+| Single-radio features (WiFi, BLE, BadUSB, IR, RFID) | identical | identical |
+| Dual-radio caps (CC1101/nRF24, LoRa 1262) | arbitration with keyboard scan: short row-pin bursts under mutex, `G7`-row kept free for cancel/ESC | clean: matrix pins are free, no arbitration |
+| Shared limits | 2.4 GHz only, no PSRAM (~205 KB SRAM budget), no OTA (reflash over USB) | same |
+
+If you're picking a board specifically for CC1101/nRF24/LoRa work, the ADV avoids the
+keyboard-vs-radio dance; for anything else (WiFi, BLE, BadUSB, IR, RFID) the two behave
+identically. See CLAUDE.md § Cardputer Expansion-Header Pins for the full pin-conflict
+map on the original.
+
 ### Requirements
 
 - **SD Card**: 8GB+ Class 10 (FAT32 formatted)
