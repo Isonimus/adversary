@@ -14,7 +14,6 @@
 #include <esp_heap_caps.h>
 #include "utils/log.h"
 #include "../../modules/storage/capture_registry.h"
-#include "../../modules/storage/wpasec_cache.h"
 #include "../../modules/wifi/wifi_connection.h"
 #include "../../modules/system/system_manager.h"
 #if defined(TARGET_CARDPUTER)
@@ -588,7 +587,6 @@ void CapturesScreen::loadFileList() {
                 return strcmp(summaries[a].ssid, summaries[b].ssid) < 0;
             });
         
-        // Get status directly from summary (no longer lazy-loaded from WpaSecCache)
         wpaSecStatusCache_.resize(summaries.size());
         for (size_t i = 0; i < handshakeIndices_.size(); i++) {
             size_t regIdx = handshakeIndices_[i];
@@ -710,7 +708,6 @@ void CapturesScreen::deleteSelectedFile() {
 
             // Remove from caches by SSID
             CaptureRegistry::getInstance().removeHandshake(ssid);
-            WpaSecCache::getInstance().removeEntry(ssid);
 
             // A handshake can own up to three artifacts sharing the stem: the
             // .pcap (WPA-SEC), the .22000 (pwncrack), and the .json sidecar.

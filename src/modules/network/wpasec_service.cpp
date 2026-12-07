@@ -531,7 +531,7 @@ bool WpaSecService::validatePcap(const char* filepath) {
 #endif
 }
 
-// Status Methods - Use WpaSecCache for O(1) Memory Lookups
+// Status Methods - backed by CaptureRegistry summaries
 // =============================================================================
 
 /**
