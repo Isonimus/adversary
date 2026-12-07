@@ -143,3 +143,21 @@ No regressions observed in native tests, both device builds, or the
 boot log. Firmware image hash + build report attached via the commit
 diff; the upstream `esp32-adv-libs:v0.1.4` release artifact is
 provenance-pinned by SHA256 in `scripts/build-zip-checksums.json`.
+
+## Amendment — 2026-12-07: operator-verify smoke tests closed
+
+The three DoD smoke tests that shipped `pending operator-verify` ran
+on real hardware the same day against the v0.1.4-linked firmware:
+
+- **BadUSB HID payload** (DoD 3.2): CONFIRMED. Payload typed on a
+  paired host, keystrokes received as expected; the HID keyboard
+  descriptor survived the composite-descriptor rebuild.
+- **Mouse Jiggler** (DoD 3.3): CONFIRMED. HID mouse descriptor
+  enumerated on the paired host, pointer moved.
+- **Deauth TX** (DoD 3.4): CONFIRMED against a controlled target.
+  The orthogonal `libnet80211` weaken from patch #1 is unaffected
+  by the TinyUSB slim rebuild (as designed, since the two overlays
+  touch disjoint archives).
+
+All four DoD scenarios are now green. Hardware-verify ledger line
+closed by deletion.
