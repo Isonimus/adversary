@@ -228,9 +228,10 @@ bool WigleService::uploadCSV(const char* filepath) {
         delay(10);
     }
 
-    // Fixed-size response accumulator (slice-0222): no String churn.
+    // Fixed-size response accumulator (slice-0222, storage class corrected in slice-0225):
+    // stack-local, not static, so the 2 KB does not live permanently in .bss.
     constexpr size_t kResponseBufMax = 2048;
-    static char response[kResponseBufMax];
+    char response[kResponseBufMax];
     size_t responseLen = 0;
     timeout = millis();
     while (client.connected() || client.available()) {
