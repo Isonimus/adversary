@@ -186,6 +186,10 @@ void LanReconScreen::rebuildVisible() {
         if (hosts.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_DELETED)) continue;
         visibleIndex_[visibleCount_++] = static_cast<int>(i);
     }
+    // slice-0238: present the list ascending by IP. In-place, no allocation,
+    // near-O(n) on the near-sorted input shape (one new host at a time).
+    // Selection stability is handled upstream (slice-0217 tracks by MAC).
+    sortVisibleByIp(visibleIndex_, visibleCount_, hosts);
 }
 
 int LanReconScreen::selectedHostIndex(int displayRow) {

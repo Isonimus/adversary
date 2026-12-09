@@ -351,6 +351,41 @@ private:
 };
 
 /**
+ * slice-0238: in-place insertion sort of `indices` (a presentation-layer visible-row
+ * list) ascending by the host's IP as a host-order integer. Rows whose `ip == 0`
+ * (IP-seed rows awaiting ARP backfill; slice-0234/0237 corner case) sort to the end
+ * so they do not splinter the ascending run of real IPs. Stable: rows at the same IP
+ * keep their relative order. O(n) on an already-sorted input, which is the common
+ * frame-to-frame case as one new host at a time lands in the table.
+ *
+ * Caller owns `indices` (size `count`, each entry a valid row index in `table`).
+ * The function does not allocate and does not read the table past `count` entries.
+ */
+inline void sortVisibleByIp(int* indices, int count, const LanHostTable& table) {
+    if (!indices || count <= 1) return;
+    auto key = [&table](int row_idx) -> uint32_t {
+        uint32_t ip_be = table.at(static_cast<size_t>(row_idx)).ip;
+        if (ip_be == 0) return 0xFFFFFFFFu;  // zero-IP rows sink to the bottom
+        // Host-order compare so the IP reads left-to-right on little-endian xtensa.
+        const uint8_t* b = reinterpret_cast<const uint8_t*>(&ip_be);
+        return (static_cast<uint32_t>(b[0]) << 24) |
+               (static_cast<uint32_t>(b[1]) << 16) |
+               (static_cast<uint32_t>(b[2]) <<  8) |
+                static_cast<uint32_t>(b[3]);
+    };
+    for (int i = 1; i < count; ++i) {
+        int cur = indices[i];
+        uint32_t cur_key = key(cur);
+        int j = i - 1;
+        while (j >= 0 && key(indices[j]) > cur_key) {
+            indices[j + 1] = indices[j];
+            --j;
+        }
+        indices[j + 1] = cur;
+    }
+}
+
+/**
  * Row/details "open ports" summary text for a host, honouring probe state. Writes into
  * out and returns the number of bytes written (excluding nul). The four states slice-0179
  * ships:
