@@ -15,7 +15,7 @@ static uint32_t millis() { return evil_twin_mock_millis; }
 #include "utils/log.h"  // device-only: brings in Arduino.h; UNIT_TEST uses a local millis()
 #endif
 
-namespace attack {
+namespace adversary::attack {
 
 uint32_t EvilTwinStats::getDuration() const {
     if (startTime == 0) return 0;
@@ -29,11 +29,11 @@ EvilTwin::EvilTwin() {
         
         // Publish EventBus event
 #ifndef UNIT_TEST
-        adversary::EventData event(adversary::EventType::CREDENTIAL_CAPTURED);
+        EventData event(EventType::CREDENTIAL_CAPTURED);
         strncpy(event.payload.credential.ssid, targetSSID_, 32);
         strncpy(event.payload.credential.username, cred.username, 63);
         strncpy(event.payload.credential.password, cred.password, 63);
-        adversary::EventBus::getInstance().publish(event);
+        EventBus::getInstance().publish(event);
 #endif
     });
 }
@@ -102,7 +102,7 @@ bool EvilTwin::start() {
 
     // Re-apply 1-14 after the mode cycle so cloning a ch12-14 AP (and any upstream
     // reconnect to one) does not fail the channel/softAP with ESP_ERR_INVALID_ARG.
-    adversary::wifi_utils::applyFullChannelRegulatory();
+    wifi_utils::applyFullChannelRegulatory();
     
     // Reconnect STA if we were connected
     if (wasConnected && savedSSID.length() > 0) {
@@ -145,13 +145,13 @@ bool EvilTwin::start() {
 
     // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
     {
-        adversary::EventData apEvt(adversary::EventType::AP_STARTED);
+        EventData apEvt(EventType::AP_STARTED);
         strncpy(apEvt.payload.network.ssid, targetSSID_,
                 sizeof(apEvt.payload.network.ssid) - 1);
         apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
         if (hasTargetBSSID_) memcpy(apEvt.payload.network.bssid, targetBSSID_, 6);
         apEvt.payload.network.channel = targetChannel_;
-        adversary::EventBus::getInstance().publish(apEvt);
+        EventBus::getInstance().publish(apEvt);
     }
 
     // Wait for AP to fully initialize before starting DNS (like Bruce does)
@@ -229,13 +229,13 @@ void EvilTwin::stop() {
 #ifndef UNIT_TEST
     // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
     {
-        adversary::EventData apEvt(adversary::EventType::AP_STOPPED);
+        EventData apEvt(EventType::AP_STOPPED);
         strncpy(apEvt.payload.network.ssid, targetSSID_,
                 sizeof(apEvt.payload.network.ssid) - 1);
         apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
         if (hasTargetBSSID_) memcpy(apEvt.payload.network.bssid, targetBSSID_, 6);
         apEvt.payload.network.channel = targetChannel_;
-        adversary::EventBus::getInstance().publish(apEvt);
+        EventBus::getInstance().publish(apEvt);
     }
 #endif
 }
@@ -260,17 +260,17 @@ void EvilTwin::update() {
         stats_.totalConnections += (stats_.clientsConnected - lastClientCount);
 
         // Publish EventBus event for semantic notification
-        adversary::EventData event(adversary::EventType::CLIENT_CONNECTED);
+        EventData event(EventType::CLIENT_CONNECTED);
         strncpy(event.payload.network.ssid, targetSSID_, 32);
-        adversary::EventBus::getInstance().publish(event);
+        EventBus::getInstance().publish(event);
     } else if (stats_.clientsConnected < lastClientCount) {
         // Paired downward edge (slice-0193): close the "client joined T1..T2"
         // interval the CLIENT_CONNECTED emit opens. Edge-only, no MAC: the AP
         // layer does not surface which station leaked; the session log will
         // match on SSID + nearest connect event.
-        adversary::EventData event(adversary::EventType::CLIENT_DISCONNECTED);
+        EventData event(EventType::CLIENT_DISCONNECTED);
         strncpy(event.payload.network.ssid, targetSSID_, 32);
-        adversary::EventBus::getInstance().publish(event);
+        EventBus::getInstance().publish(event);
     }
     lastClientCount = stats_.clientsConnected;
 
@@ -296,7 +296,7 @@ void EvilTwin::update() {
 void EvilTwin::sendDeauthBurst() {
 #ifndef UNIT_TEST
     // Use unified deauth utility - sends 3 broadcast deauths + disassocs
-    uint16_t sent = adversary::DeauthAttack::sendTargetedBurst(
+    uint16_t sent = DeauthAttack::sendTargetedBurst(
         targetBSSID_,
         nullptr,  // No specific clients - broadcast only
         0,        // clientCount = 0
@@ -378,7 +378,7 @@ void EvilTwin::sendApDeauth(const uint8_t targets[][6], uint8_t count) {
         LOG_W("EVILTWIN", "Cannot read AP BSSID; skipping client deauth");  // fail loud, no fake BSSID
         return;
     }
-    uint16_t sent = adversary::DeauthAttack::sendTargetedBurst(apBssid, targets, count, 3, true);
+    uint16_t sent = DeauthAttack::sendTargetedBurst(apBssid, targets, count, 3, true);
     stats_.deauthsSent += sent;
 #else
     (void)targets;
@@ -432,4 +432,4 @@ uint8_t EvilTwin::getClients(ap::APClient* clients, uint8_t maxClients) const {
     return 0;
 }
 
-} // namespace attack
+} // namespace adversary::attack

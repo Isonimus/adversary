@@ -17,7 +17,7 @@
 #include <vector>
 #include "ap_types.h"  // For PortalPageType enum
 
-namespace ap {
+namespace adversary::ap {
 
 /**
  * @brief Captured credential entry
@@ -144,7 +144,7 @@ private:
     PortalPageType pageType_ = PortalPageType::GENERIC_LOGIN;
 };
 
-} // namespace ap
+} // namespace adversary::ap
 
 #else
 // Minimal stub for unit tests
@@ -153,7 +153,7 @@ private:
 #include <functional>
 #include <vector>
 
-namespace ap {
+namespace adversary::ap {
 
 struct ArduinoCapturedCredential {
     char username[64] = {0};
@@ -184,6 +184,6 @@ private:
     CredentialCallback onCredential_;
 };
 
-} // namespace ap
+} // namespace adversary::ap
 
 #endif // UNIT_TEST

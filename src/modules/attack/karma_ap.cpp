@@ -10,7 +10,7 @@
 #include "../../test/common/arduino_mocks.h"
 #include "../../test/common/esp32_mocks.h"
 
-namespace attack {
+namespace adversary::attack {
 KarmaAP* KarmaAP::instance_ = nullptr;
 }
 #else
@@ -25,12 +25,12 @@ KarmaAP* KarmaAP::instance_ = nullptr;
 #include "modules/storage/settings_manager.h"
 #include "core/event_bus.h"
 
-namespace attack {
+namespace adversary::attack {
 KarmaAP* KarmaAP::instance_ = nullptr;
 }
 #endif
 
-namespace attack {
+namespace adversary::attack {
 
 uint32_t KarmaStats::getDuration() const {
     if (startTime == 0) return 0;
@@ -45,11 +45,11 @@ KarmaAP::KarmaAP() {
         
         // Publish EventBus event
 #ifndef UNIT_TEST
-        adversary::EventData event(adversary::EventType::CREDENTIAL_CAPTURED);
+        EventData event(EventType::CREDENTIAL_CAPTURED);
         strncpy(event.payload.credential.ssid, currentSSID_, 32);
         strncpy(event.payload.credential.username, cred.username, 63);
         strncpy(event.payload.credential.password, cred.password, 63);
-        adversary::EventBus::getInstance().publish(event);
+        EventBus::getInstance().publish(event);
 #endif
     });
 }
@@ -117,7 +117,7 @@ bool KarmaAP::startActive(const ap::CaptivePortalConfig& portalConfig) {
 
     // Re-apply 1-14 after the mode cycle so a karmaChannel of 12-14 (and any
     // upstream reconnect to a ch12-14 network) is not rejected by the 1-11 default.
-    adversary::wifi_utils::applyFullChannelRegulatory();
+    wifi_utils::applyFullChannelRegulatory();
 
     // Reconnect STA if we were connected
     if (wasConnected && savedSSID.length() > 0) {
@@ -141,7 +141,7 @@ bool KarmaAP::startActive(const ap::CaptivePortalConfig& portalConfig) {
     strncpy(currentSSID_, "FreeWiFi", sizeof(currentSSID_) - 1);
     
     // Start soft AP - open network
-    uint8_t channel = adversary::SettingsManager::getInstance().get().wireless.karmaChannel;
+    uint8_t channel = SettingsManager::getInstance().get().wireless.karmaChannel;
     LOG_I("KARMA", "Creating AP: %s on channel %d", currentSSID_, channel);
     if (!WiFi.softAP(currentSSID_, nullptr, channel, 0, 8)) {
         LOG_E("KARMA", "Failed to start SoftAP!");
@@ -158,12 +158,12 @@ bool KarmaAP::startActive(const ap::CaptivePortalConfig& portalConfig) {
 
     // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
     {
-        adversary::EventData apEvt(adversary::EventType::AP_STARTED);
+        EventData apEvt(EventType::AP_STARTED);
         strncpy(apEvt.payload.network.ssid, currentSSID_,
                 sizeof(apEvt.payload.network.ssid) - 1);
         apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
         apEvt.payload.network.channel = channel;
-        adversary::EventBus::getInstance().publish(apEvt);
+        EventBus::getInstance().publish(apEvt);
     }
     
     // Start Arduino captive portal (DNS + HTTP) if enabled
@@ -188,8 +188,8 @@ bool KarmaAP::startActive(const ap::CaptivePortalConfig& portalConfig) {
     // Now enable promiscuous mode for probe capture
     // ESP32 can run AP and promiscuous mode simultaneously on same channel
     // IMPORTANT: Set explicit filter to avoid inheriting stale filter from other modules
-    auto filter = adversary::wifi_utils::managementFrameFilter();
-    adversary::wifi_utils::enablePromiscuous(probeCallback, &filter);
+    auto filter = wifi_utils::managementFrameFilter();
+    wifi_utils::enablePromiscuous(probeCallback, &filter);
     LOG_I("KARMA", "Probe capture enabled");
 #endif
     
@@ -214,7 +214,7 @@ void KarmaAP::stop() {
     LOG_I("KARMA", "Stopping...");
     
     // Stop promiscuous mode
-    adversary::wifi_utils::disablePromiscuous();
+    wifi_utils::disablePromiscuous();
     
     if (state_ == KarmaState::ACTIVE) {
         arduinoPortal_.stop();
@@ -246,11 +246,11 @@ void KarmaAP::stop() {
 #ifndef UNIT_TEST
     // AP lifecycle marker for the raw session log (ADR-0033 / slice-0193).
     {
-        adversary::EventData apEvt(adversary::EventType::AP_STOPPED);
+        EventData apEvt(EventType::AP_STOPPED);
         strncpy(apEvt.payload.network.ssid, currentSSID_,
                 sizeof(apEvt.payload.network.ssid) - 1);
         apEvt.payload.network.ssid[sizeof(apEvt.payload.network.ssid) - 1] = '\0';
-        adversary::EventBus::getInstance().publish(apEvt);
+        EventBus::getInstance().publish(apEvt);
     }
 #endif
 }
@@ -275,7 +275,7 @@ void KarmaAP::update() {
                 for (int i = 0; i < staList.num; i++) {
                     wifi_sta_info_t& sta = staList.sta[i];
                     // Register by MAC (IP populated later on first traffic)
-                    adversary::TrafficProxy::getInstance().registerClient(sta.mac, nullptr);
+                    TrafficProxy::getInstance().registerClient(sta.mac, nullptr);
                 }
             }
         }
@@ -295,14 +295,14 @@ void KarmaAP::update() {
         static uint8_t lastClientCount = 0;
         if (stats_.clientsConnected > lastClientCount) {
             // Publish EventBus event for semantic notification
-            adversary::EventData event(adversary::EventType::CLIENT_CONNECTED);
+            EventData event(EventType::CLIENT_CONNECTED);
             strncpy(event.payload.network.ssid, currentSSID_, 32);
-            adversary::EventBus::getInstance().publish(event);
+            EventBus::getInstance().publish(event);
         } else if (stats_.clientsConnected < lastClientCount) {
             // Paired downward edge (slice-0193): close the join interval.
-            adversary::EventData event(adversary::EventType::CLIENT_DISCONNECTED);
+            EventData event(EventType::CLIENT_DISCONNECTED);
             strncpy(event.payload.network.ssid, currentSSID_, 32);
-            adversary::EventBus::getInstance().publish(event);
+            EventBus::getInstance().publish(event);
         }
         lastClientCount = stats_.clientsConnected;
     }
@@ -362,7 +362,7 @@ void KarmaAP::rotateSSID() {
     
 #ifndef UNIT_TEST
     // Get configured channel
-    uint8_t channel = adversary::SettingsManager::getInstance().get().wireless.karmaChannel;
+    uint8_t channel = SettingsManager::getInstance().get().wireless.karmaChannel;
     
     // Restart AP with new SSID (quick disconnect + reconnect)
     LOG_I("KARMA", "Rotating to SSID: %s (ch:%d)", currentSSID_, channel);
@@ -422,10 +422,10 @@ bool KarmaAP::setupProbeCapture() {
     }
     
     // Set promiscuous filter for management frames (probe requests)
-    auto filter = adversary::wifi_utils::managementFrameFilter();
+    auto filter = wifi_utils::managementFrameFilter();
     
     // Enable promiscuous mode
-    if (!adversary::wifi_utils::enablePromiscuous(probeCallback, &filter)) {
+    if (!wifi_utils::enablePromiscuous(probeCallback, &filter)) {
         return false;
     }
     
@@ -433,7 +433,7 @@ bool KarmaAP::setupProbeCapture() {
 }
 
 void KarmaAP::stopProbeCapture() {
-    adversary::wifi_utils::disablePromiscuous();
+    wifi_utils::disablePromiscuous();
 }
 
 void KarmaAP::probeCallback(void* buf, wifi_promiscuous_pkt_type_t type) {
@@ -444,8 +444,8 @@ void KarmaAP::probeCallback(void* buf, wifi_promiscuous_pkt_type_t type) {
     wifi_promiscuous_pkt_t* pkt = (wifi_promiscuous_pkt_t*)buf;
     
     // Forward packet stats to TrafficProxy (if running) for packet counting
-    if (adversary::TrafficProxy::getInstance().isRunning()) {
-        adversary::TrafficProxy::getInstance().incrementPackets(pkt->rx_ctrl.sig_len);
+    if (TrafficProxy::getInstance().isRunning()) {
+        TrafficProxy::getInstance().incrementPackets(pkt->rx_ctrl.sig_len);
     }
     
     // Only process management frames for probe capture
@@ -537,12 +537,12 @@ void KarmaAP::handleProbe(const uint8_t* clientMAC, const char* ssid, int8_t rss
             
             // Publish probe event via EventBus (ISR-safe)
 #ifndef UNIT_TEST
-            adversary::EventData probeEvt(adversary::EventType::PROBE_REQUEST_RECEIVED);
+            EventData probeEvt(EventType::PROBE_REQUEST_RECEIVED);
             strncpy(probeEvt.payload.network.ssid, ssid, 32);
             probeEvt.payload.network.ssid[32] = '\0';
             memcpy(probeEvt.payload.network.bssid, clientMAC, 6);
             probeEvt.payload.network.rssi = rssi;
-            adversary::EventBus::getInstance().queue(probeEvt);
+            EventBus::getInstance().queue(probeEvt);
 #endif
         }
     }
@@ -613,7 +613,7 @@ void KarmaAP::updateStats() {
 uint32_t KarmaAP::getRotationIntervalMs() const {
     // Get rotation speed from settings: 0=Fast(15s), 1=Normal(30s), 2=Slow(60s)
 #ifndef UNIT_TEST
-    const auto& settings = adversary::SettingsManager::getInstance().get();
+    const auto& settings = SettingsManager::getInstance().get();
     uint8_t speed = settings.wireless.karmaRotationSpeed;
     switch (speed) {
         case 0: return 15000;   // Fast: 15 seconds
@@ -628,7 +628,7 @@ uint32_t KarmaAP::getRotationIntervalMs() const {
 
 uint32_t KarmaAP::getCooldownMs() const {
 #ifndef UNIT_TEST
-    const auto& settings = adversary::SettingsManager::getInstance().get();
+    const auto& settings = SettingsManager::getInstance().get();
     uint8_t cooldownMin = settings.wireless.karmaCooldownMin;
     return cooldownMin * 60 * 1000;  // Convert minutes to milliseconds
 #else
@@ -768,4 +768,4 @@ const char* KarmaAP::getCurrentSSID() const {
     return currentSSID_;
 }
 
-} // namespace attack
+} // namespace adversary::attack

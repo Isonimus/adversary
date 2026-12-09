@@ -5,7 +5,7 @@
 #include "deauth.h"
 #include <cstdint>
 
-namespace attack {
+namespace adversary::attack {
 
 // Maximum clients the rogue SoftAP admits, and therefore the size of any buffer that reads
 // them back. The SoftAP max_connection, the display's client array, and the getClients()
@@ -214,4 +214,4 @@ private:
     void updateStats();
 };
 
-} // namespace attack
+} // namespace adversary::attack

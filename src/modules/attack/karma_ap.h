@@ -12,7 +12,7 @@
 #include <esp_wifi_types.h>
 #endif
 
-namespace attack {
+namespace adversary::attack {
 
 /**
  * @brief Captured probe request information
@@ -241,4 +241,4 @@ private:
     bool shouldIgnoreSSID(const char* ssid) const;
 };
 
-} // namespace attack
+} // namespace adversary::attack

@@ -8,7 +8,7 @@
 #include "../storage/capture_registry.h"
 #include "utils/log.h"
 
-namespace ap {
+namespace adversary::ap {
 
 // Default captive portal HTML - styled like the reference implementation
 static const char PORTAL_HTML_TEMPLATE[] PROGMEM = R"rawliteral(
@@ -351,14 +351,14 @@ bool ArduinoCaptivePortal::saveCredentialsToSD() {
     }
     
     // Create directory if needed
-    if (!SD.exists(adversary::config::SD_CREDENTIALS_PATH)) {
-        SD.mkdir(adversary::config::SD_CREDENTIALS_PATH);
+    if (!SD.exists(config::SD_CREDENTIALS_PATH)) {
+        SD.mkdir(config::SD_CREDENTIALS_PATH);
     }
     
     // Generate filename
     char filepath[128];
     snprintf(filepath, sizeof(filepath), "%s/%s_credentials.json", 
-             adversary::config::SD_CREDENTIALS_PATH, safeSSID);
+             config::SD_CREDENTIALS_PATH, safeSSID);
     
     // Open file for writing
     File file = SD.open(filepath, FILE_WRITE);
@@ -386,7 +386,7 @@ bool ArduinoCaptivePortal::saveCredentialsToSD() {
     file.close();
     
     // Update registry for live C indicator
-    adversary::CaptureRegistry::getInstance().addCredentials(currentSSID_);
+    CaptureRegistry::getInstance().addCredentials(currentSSID_);
     
     LOG_I("CAPTIVE", "Saved %zu credentials to: %s", credentialCount_, filepath);
     return true;
@@ -612,6 +612,6 @@ String ArduinoCaptivePortal::getSuccessHTML() {
     return String(SUCCESS_HTML);
 }
 
-} // namespace ap
+} // namespace adversary::ap
 
 #endif // UNIT_TEST

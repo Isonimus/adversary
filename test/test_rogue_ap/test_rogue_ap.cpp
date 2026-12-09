@@ -9,8 +9,8 @@
 #include "modules/attack/evil_twin.h"
 #include "modules/attack/karma_ap.h"
 
-using namespace ap;
-using namespace attack;
+using namespace adversary::ap;
+using namespace adversary::attack;
 
 // ============================================================================
 // APConfig Tests (from ap_types.h)

@@ -142,6 +142,92 @@ enum class AppState {
 };
 ```
 
+### 5. Heap frugality and anti-fragmentation (design-time invariant)
+
+The Cardputer (StampS3) and M5StickC Plus2 have **no PSRAM** and a shared ~205 KB SRAM
+budget that drops to a ~43 KB largest-contiguous ceiling the moment any WiFi screen has
+been entered this boot (Common Pitfalls -> Memory, WiFi stack init floor, measured
+2026-12-01). Every new feature is designed against that ceiling from the start; retrofitting
+frugality after the fact is how slices 0216/0222/0223/0225/0226/0227 ended up in v0.13.1.
+This governs **design**, not just implementation: an ADR or slice that does not account
+for its heap footprint and its fragmentation posture is incomplete.
+
+**Required at design time** for any feature touching the heap at non-trivial size (buffers
+>= ~1 KB, dynamic containers, TLS, captive-portal pages, scanner result stores, protocol
+state tables):
+
+1. **State the footprint.** Give a measured or reasoned byte figure for steady state and
+   peak: "~N KB resident while active; peak ~M KB during <phase>." No figure = not
+   designed. Measure with a probe if the answer is uncertain.
+2. **State the contiguous ask.** If anything the feature does needs a contiguous slab
+   > ~8 KB (TLS session, canvas purge/restore, protocol buffer), say so explicitly and
+   say when it allocates relative to WiFi init: pre-init (while the ~102 KB floor still
+   holds) or post-init (under the ~43 KB ceiling). The design is incomplete if the answer
+   is "post-init" and the ask is > ~40 KB.
+3. **Prefer stack + fixed buffers over heap** for fixed-size, bounded-life data. A
+   stack-local `char buf[N]` fragments nothing.
+4. **Lazy, not eager.** Allocate on first use, release on last. Singletons that keep
+   module state alive across screen exits are the default anti-pattern: a module should
+   release its heap when its screen deactivates unless a measured reason pins it. The
+   Meyers-singleton + `shrink_to_fit()` / explicit deinit pair is the house pattern
+   (slices 0223/0225/0226/0227 are the worked examples).
+5. **Bounded containers, measured widths.** `std::vector`/`String` with no cap is a latent
+   fragmenter. Size containers to a measured worst case; prefer `reserve()` at
+   construction over growth-doubling churn; `shrink_to_fit()` at the quiet moment.
+   Char-array buffers sized to the protocol's max (SSID 33, DNS label 64, URL path ~128)
+   beat `String` for anything in a hot path or an upload path.
+6. **No speculative pools.** A "reusable buffer pool" added before a second caller exists
+   is the speculative generality the global quality bar forbids. Reach for a pool on the
+   third instance, not the first.
+7. **Fail loud, do not retry-silently on OOM.** A failed allocation is a design mismatch
+   with the budget, not a transient fault. Report and stop, do not spin trying again.
+
+**Review gate.** A slice or ADR that proposes a new module, a new buffer, a new TLS or
+captive-portal surface, a new on-SD cache, a new append-only log, or a new container that
+grows with field data MUST carry the footprint + contiguous-ask line in its `## Design`
+section. A reviewer (human or tooling) rejecting on "no heap footprint stated" is
+upholding this invariant, not bikeshedding.
+
+**Known ceilings** (re-derive before citing):
+
+- Clean-boot largest contiguous: ~102 KB.
+- Post-first-WiFi-init largest contiguous: ~43 KB (pinned for the session).
+- Canvas purge window: ~30-60 KB of extra contiguous usable for TLS/upload.
+- `huge_app.csv` app partition: 3 MB, no OTA (Common Pitfalls -> see m5stick flash
+  ceiling gate in LEDGER).
+
+### 6. Module namespace: every `src/modules/<domain>/` lives under `namespace adversary::<domain>`
+
+Every directory under `src/modules/<domain>/` wraps its content in
+
+```cpp
+namespace adversary::<domain> { ... }
+```
+
+No bare `namespace <domain> { }` at global scope, no `using namespace <domain>` at file
+scope to hide a bare wrap. The domain name matches the directory name.
+
+A bare `namespace attack` or `namespace ap` reads to a cold reader as a vendored library,
+and collides the day a vendored library actually uses one of those generic names. The
+house pattern already in place for `beacon_spam`, `deauth`, `probe_flood`, the storage
+tree, scanner, pcap, gps, and capture trees is the rule; slice-0231 brought the two
+outlier pockets into line.
+
+Consequence for a new module:
+
+- Header: wrap the contents in `namespace adversary::<domain> { ... }`.
+- Source: wrap in `namespace adversary::<domain> { ... }`; inside, prefer unqualified
+  names for anything that is also inside `namespace adversary` (EventBus, EventData,
+  EventType, SettingsManager, TrafficProxy, CaptureRegistry, `config::`, `wifi_utils::`,
+  etc.) — the enclosing-namespace lookup resolves them without the `adversary::` prefix.
+- Use site in another `src/modules/<siblingdomain>/`: write `<domain>::X` from inside
+  `namespace adversary::<siblingdomain>` (sibling lookup via the common `adversary`
+  parent). From a file at `namespace adversary` scope (most screens), write
+  `<domain>::X` for the same reason. Only files outside `namespace adversary` need the
+  full `adversary::<domain>::X`.
+
+Decision record: ADR-0232.
+
 ---
 
 ## 📝 Code Standards

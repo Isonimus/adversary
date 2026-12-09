@@ -35,7 +35,8 @@
 // Include header only - implementation will be linked separately
 #include "../../src/modules/attack/karma_ap.h"
 
-using namespace attack;
+using namespace adversary::attack;
+namespace ap = adversary::ap;
 
 // ============================================================================
 // Test Setup/Teardown

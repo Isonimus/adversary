@@ -12,7 +12,7 @@
 #include <cstring>
 #include <functional>
 
-namespace ap {
+namespace adversary::ap {
 
 // ============================================================================
 // Credential Capture Types
@@ -133,4 +133,4 @@ struct APConfig {
     }
 };
 
-} // namespace ap
+} // namespace adversary::ap
