@@ -461,6 +461,12 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
     // task on core 1 from stalling on a deep mDNS pointer chase.
     bool have_name     = false;
     bool have_banner   = false;
+    // slice-0239: TXT `md`/`model` is more authoritative than the
+    // service-type placeholder that currently lands in banner from mDNS PTR,
+    // so when it fires we allow it to overwrite a banner that is currently a
+    // service-type (`_svc._tcp.local`). The flag propagates to the commit site;
+    // other sources (SSDP, DHCP vendor class) do not set it.
+    bool force_banner_overwrite_when_service_type = false;
     char parsed_name[64];
     char parsed_banner[64];
     bool have_server_ip = false;
@@ -561,6 +567,30 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                     strncpy(parsed_banner, r.service_type, sizeof(parsed_banner) - 1);
                     parsed_banner[sizeof(parsed_banner) - 1] = '\0';
                     have_banner = true;
+                }
+                // slice-0239: TXT friendly-name overrides the PTR-decoded
+                // service-instance label when the latter would be rejected by
+                // the sanity filter anyway (UUID-like, numeric, nsd-shaped).
+                // Otherwise it fills an empty name slot.
+                if (r.has_txt_friendly) {
+                    if (!have_name ||
+                        looksLikeUuidPrefix(parsed_name) ||
+                        firstLabelIsAllDigits(parsed_name) ||
+                        looksLikeServiceInstanceLabel(parsed_name)) {
+                        strncpy(parsed_name, r.txt_friendly, sizeof(parsed_name) - 1);
+                        parsed_name[sizeof(parsed_name) - 1] = '\0';
+                        have_name = true;
+                    }
+                }
+                // slice-0239: TXT model identifier is more authoritative than
+                // the service-type placeholder; write to parsed_banner and
+                // flag the commit site to allow overwriting a prior
+                // service-type-shaped banner.
+                if (r.has_txt_model) {
+                    strncpy(parsed_banner, r.txt_model, sizeof(parsed_banner) - 1);
+                    parsed_banner[sizeof(parsed_banner) - 1] = '\0';
+                    have_banner = true;
+                    force_banner_overwrite_when_service_type = true;
                 }
             }
             break;
@@ -690,7 +720,15 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
             strncpy(h.name, parsed_name, sizeof(h.name) - 1);
             h.name[sizeof(h.name) - 1] = '\0';
         }
-        if (have_banner && h.banner[0] == '\0') {
+        // slice-0239: TXT model may overwrite a banner currently holding a
+        // service-type placeholder (`_svc._tcp.local`). Other banner sources
+        // keep the "write only if empty" rule; the flag is only set by the
+        // mDNS TXT-model path.
+        bool banner_is_service_type = (h.banner[0] == '_');
+        bool banner_writable = (h.banner[0] == '\0') ||
+                               (force_banner_overwrite_when_service_type &&
+                                banner_is_service_type);
+        if (have_banner && banner_writable) {
             strncpy(h.banner, parsed_banner, sizeof(h.banner) - 1);
             h.banner[sizeof(h.banner) - 1] = '\0';
         }

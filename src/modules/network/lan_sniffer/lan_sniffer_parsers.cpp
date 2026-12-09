@@ -185,6 +185,72 @@ bool isReverseDnsName(const char* name) {
     return endsWithCi(name, ".in-addr.arpa") || endsWithCi(name, ".ip6.arpa");
 }
 
+/// slice-0239: priority rank for TXT model-identifier keys. Lower number =
+/// stronger. -1 = not a model key. Matched case-insensitively.
+int txtModelRank(const uint8_t* key, size_t key_len) {
+    struct Entry { const char* k; size_t n; int rank; };
+    static const Entry kEntries[] = {
+        {"md",      2, 0},
+        {"model",   5, 1},
+        {"am",      2, 2},
+        {"product", 7, 3},
+    };
+    for (const auto& e : kEntries) {
+        if (key_len == e.n && ci_memcmp(key, e.k, e.n) == 0) return e.rank;
+    }
+    return -1;
+}
+
+/// slice-0239: priority rank for TXT friendly-name keys. Lower number =
+/// stronger. -1 = not a friendly-name key.
+int txtFriendlyRank(const uint8_t* key, size_t key_len) {
+    struct Entry { const char* k; size_t n; int rank; };
+    static const Entry kEntries[] = {
+        {"fn", 2, 0},
+        {"ty", 2, 1},
+    };
+    for (const auto& e : kEntries) {
+        if (key_len == e.n && ci_memcmp(key, e.k, e.n) == 0) return e.rank;
+    }
+    return -1;
+}
+
+/// slice-0239: fold one `key=value` TXT substring into `out`, respecting the
+/// key precedence tables above. `chunk`/`chunk_len` points at the raw TXT
+/// substring (no length prefix, no nul). Writes into whichever output slot
+/// the key resolves to, if its rank is stronger than what is already there.
+/// We stash the best-seen rank in the low bits of the respective flag byte by
+/// repurposing the bool as a small tag during parse: we cannot without
+/// growing the struct, so we instead keep per-call state in a pair of
+/// stack-locals and have the caller pass them.
+void harvestTxtPair(const uint8_t* chunk, size_t chunk_len,
+                    DnsWireParseResult* out,
+                    int* best_model_rank, int* best_friendly_rank) {
+    // Find '='.
+    size_t eq = 0;
+    for (; eq < chunk_len; ++eq) {
+        if (chunk[eq] == '=') break;
+    }
+    if (eq == 0 || eq == chunk_len) return;  // boolean attribute, no value
+    const uint8_t* key = chunk;
+    const uint8_t* val = chunk + eq + 1;
+    size_t val_len = chunk_len - eq - 1;
+
+    int mr = txtModelRank(key, eq);
+    if (mr >= 0 && (*best_model_rank < 0 || mr < *best_model_rank)) {
+        bounded_copy(out->txt_model, sizeof(out->txt_model), val, val_len);
+        out->has_txt_model = true;
+        *best_model_rank = mr;
+        return;
+    }
+    int fr = txtFriendlyRank(key, eq);
+    if (fr >= 0 && (*best_friendly_rank < 0 || fr < *best_friendly_rank)) {
+        bounded_copy(out->txt_friendly, sizeof(out->txt_friendly), val, val_len);
+        out->has_txt_friendly = true;
+        *best_friendly_rank = fr;
+    }
+}
+
 /// Locate the instance/service boundary in a decoded DNS name.
 /// For an mDNS service instance "<instance>._service._proto.local", the
 /// instance is the first label and the service begins at the first "._"
@@ -216,6 +282,11 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
     size_t pos = 12;
     char   namebuf[64];
     size_t consumed = 0;
+    // slice-0239: TXT-key precedence across every TXT RR in the datagram. The
+    // rank lives here (not on the struct) so the result struct stays pure POD
+    // output; parser-local state belongs on the parser stack.
+    int best_model_rank    = -1;
+    int best_friendly_rank = -1;
 
     // Skip questions.
     for (uint16_t q = 0; q < qdcount && pos < len; ++q) {
@@ -253,6 +324,21 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
                                  reinterpret_cast<const uint8_t*>(namebuf),
                                  std::strlen(namebuf));
                     out->has_host_name = true;
+                }
+            }
+            // slice-0239: TXT (16) rdata is a sequence of length-prefixed
+            // key=value substrings. Walk them bounded by rdlen; harvest the
+            // model and friendly-name slots by fixed precedence.
+            if (rtype == 16 && rdlen > 0) {
+                size_t p   = pos;
+                size_t end = pos + rdlen;
+                while (p < end) {
+                    uint8_t slen = payload[p++];
+                    if (slen == 0) continue;
+                    if (p + slen > end) break;
+                    harvestTxtPair(payload + p, slen, out,
+                                   &best_model_rank, &best_friendly_rank);
+                    p += slen;
                 }
             }
             // For A (1), AAAA (28): owner is the hostname (already captured above).
@@ -297,7 +383,8 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
     if (!walk_rrs(nscount)) return false;
     if (!walk_rrs(arcount)) return false;
 
-    return out->has_host_name || out->has_service_type;
+    return out->has_host_name || out->has_service_type ||
+           out->has_txt_model || out->has_txt_friendly;
 }
 
 // ================================================================

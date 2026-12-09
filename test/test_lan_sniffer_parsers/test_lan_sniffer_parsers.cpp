@@ -8,6 +8,7 @@
 #include <unity.h>
 
 #include <cstring>
+#include <vector>
 
 #include "modules/network/lan_sniffer/lan_sniffer_parsers.h"
 
@@ -340,6 +341,123 @@ void test_dns_wire_splits_ptr_service_instance() {
     TEST_ASSERT_EQUAL_STRING("_nfs._tcp.local", r.service_type);
 }
 
+// ============================================================================
+// slice-0239: mDNS TXT key/value harvest (md/model/am/product + fn/ty)
+// ============================================================================
+
+namespace {
+
+// Build a minimal mDNS response: id/flags/counts header, one TXT RR with the
+// caller-supplied rdata, no questions.
+void buildMdnsWithTxt(std::vector<uint8_t>& buf,
+                      const std::vector<std::vector<uint8_t>>& txt_substrings) {
+    // Header: id=0, flags=0x8400 (response, AA), qd=0, an=1, ns=0, ar=0.
+    buf = {0x00, 0x00, 0x84, 0x00,
+           0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
+    // Owner name: `dev._googlecast._tcp.local`.
+    static const char* labels[] = {"dev", "_googlecast", "_tcp", "local"};
+    for (const char* lab : labels) {
+        size_t n = std::strlen(lab);
+        buf.push_back(static_cast<uint8_t>(n));
+        for (size_t i = 0; i < n; ++i) buf.push_back(static_cast<uint8_t>(lab[i]));
+    }
+    buf.push_back(0);
+    // rtype 16 (TXT), class IN, TTL 120.
+    buf.push_back(0x00); buf.push_back(0x10);
+    buf.push_back(0x00); buf.push_back(0x01);
+    buf.push_back(0x00); buf.push_back(0x00); buf.push_back(0x00); buf.push_back(0x78);
+    // Build rdata.
+    std::vector<uint8_t> rdata;
+    for (const auto& s : txt_substrings) {
+        if (s.size() > 255) continue;  // invalid shape; test should supply <=255
+        rdata.push_back(static_cast<uint8_t>(s.size()));
+        rdata.insert(rdata.end(), s.begin(), s.end());
+    }
+    uint16_t rdlen = static_cast<uint16_t>(rdata.size());
+    buf.push_back(static_cast<uint8_t>(rdlen >> 8));
+    buf.push_back(static_cast<uint8_t>(rdlen & 0xff));
+    buf.insert(buf.end(), rdata.begin(), rdata.end());
+}
+
+std::vector<uint8_t> kv(const char* s) {
+    std::vector<uint8_t> v;
+    for (; *s != '\0'; ++s) v.push_back(static_cast<uint8_t>(*s));
+    return v;
+}
+
+} // namespace
+
+void test_txt_extracts_md_and_fn() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithTxt(buf, {kv("md=Chromecast Ultra"), kv("fn=Living Room TV")});
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_TRUE(r.has_txt_model);
+    TEST_ASSERT_EQUAL_STRING("Chromecast Ultra", r.txt_model);
+    TEST_ASSERT_TRUE(r.has_txt_friendly);
+    TEST_ASSERT_EQUAL_STRING("Living Room TV", r.txt_friendly);
+}
+
+void test_txt_prefers_md_over_model() {
+    std::vector<uint8_t> buf;
+    // Order shouldn't matter: emit weaker rank first to prove precedence.
+    buildMdnsWithTxt(buf, {kv("model=WrongPick"), kv("md=RightPick")});
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_EQUAL_STRING("RightPick", r.txt_model);
+}
+
+void test_txt_prefers_fn_over_ty() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithTxt(buf, {kv("ty=WrongPick"), kv("fn=RightPick")});
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_EQUAL_STRING("RightPick", r.txt_friendly);
+}
+
+void test_txt_falls_back_to_am_when_only_apple() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithTxt(buf, {kv("am=Airport4,117")});
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_TRUE(r.has_txt_model);
+    TEST_ASSERT_EQUAL_STRING("Airport4,117", r.txt_model);
+}
+
+void test_txt_ignores_unknown_keys() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithTxt(buf, {kv("vs=42"), kv("rs=idle"), kv("uuid=deadbeef")});
+    DnsWireParseResult r;
+    // parseDnsWire returns true iff any output was populated; with no
+    // recognised key and a TXT-only payload, nothing is populated.
+    parseDnsWire(buf.data(), buf.size(), &r);
+    TEST_ASSERT_FALSE(r.has_txt_model);
+    TEST_ASSERT_FALSE(r.has_txt_friendly);
+}
+
+void test_txt_truncates_long_values_without_oob() {
+    std::vector<uint8_t> big = kv("fn=");
+    // Push 120 bytes of 'X' into the value.
+    for (int i = 0; i < 120; ++i) big.push_back('X');
+    std::vector<uint8_t> buf;
+    buildMdnsWithTxt(buf, {big});
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_TRUE(r.has_txt_friendly);
+    // Field is 32 bytes incl. nul; value is all-X so the trailing nul is the
+    // 32nd byte.
+    TEST_ASSERT_EQUAL_UINT32(31, std::strlen(r.txt_friendly));
+    for (size_t i = 0; i < 31; ++i) TEST_ASSERT_EQUAL_CHAR('X', r.txt_friendly[i]);
+}
+
+void test_txt_handles_zero_length_substring() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithTxt(buf, {std::vector<uint8_t>{}, kv("md=Foo")});
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_EQUAL_STRING("Foo", r.txt_model);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_dhcp_parse_hostname_and_vendor);
@@ -358,5 +476,13 @@ int main() {
     RUN_TEST(test_nbns_rejects_bad_length);
     RUN_TEST(test_nbns_group_flag_set_when_g_bit_is_on);
     RUN_TEST(test_nbns_group_flag_clear_when_g_bit_is_off);
+    // slice-0239: TXT key harvest
+    RUN_TEST(test_txt_extracts_md_and_fn);
+    RUN_TEST(test_txt_prefers_md_over_model);
+    RUN_TEST(test_txt_prefers_fn_over_ty);
+    RUN_TEST(test_txt_falls_back_to_am_when_only_apple);
+    RUN_TEST(test_txt_ignores_unknown_keys);
+    RUN_TEST(test_txt_truncates_long_values_without_oob);
+    RUN_TEST(test_txt_handles_zero_length_substring);
     return UNITY_END();
 }

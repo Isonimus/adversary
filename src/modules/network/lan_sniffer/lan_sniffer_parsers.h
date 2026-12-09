@@ -55,8 +55,17 @@ bool parseDhcp(const uint8_t* payload, size_t len, DhcpParseResult* out);
 struct DnsWireParseResult {
     char host_name[64];     ///< First `A` or `PTR`-target hostname. Empty if none.
     char service_type[64];  ///< First `_svc._tcp.local`-style service type. Empty if none.
+    /// slice-0239: TXT key harvest. `txt_model` holds the highest-priority of
+    /// `md` > `model` > `am` > `product` seen in any TXT rdata in this datagram
+    /// (hardware model identifier: `md=Chromecast Ultra`, `model=AppleTV6,2`,
+    /// `am=Airport4,117`, `product=HP LaserJet Pro M454dn`). `txt_friendly`
+    /// holds the highest-priority of `fn` > `ty` (human-set device label).
+    char txt_model[32];
+    char txt_friendly[32];
     bool has_host_name;
     bool has_service_type;
+    bool has_txt_model;
+    bool has_txt_friendly;
 };
 
 /// Decode a DNS-wire (mDNS or LLMNR) datagram. Returns true if the header
