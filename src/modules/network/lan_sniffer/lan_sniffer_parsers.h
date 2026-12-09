@@ -27,9 +27,20 @@ struct DhcpParseResult {
     char     vendor_class[64];    ///< Option 60 (Vendor Class Identifier). Empty if not present.
     uint32_t server_ip_be;        ///< Option 54 (Server Identifier). 0 if not present.
     uint8_t  message_type;        ///< Option 53 value (1=DISCOVER, 2=OFFER, 3=REQUEST, 5=ACK, ...). 0 if not present.
+    /// BOOTP CHADDR (slice-0236): client hardware address from the fixed
+    /// header at offset 28. Populated only when `htype == 1` (Ethernet) and
+    /// `hlen == 6`, so other link types and malformed headers do not land
+    /// garbage MACs on the table. The authoritative client MAC on
+    /// server-sent OFFER/ACK where sender_ip is the gateway's.
+    uint8_t  chaddr[6];
+    /// BOOTP yiaddr (slice-0236): the IP the server is assigning to the
+    /// client in an OFFER/ACK. Zero in DISCOVER/REQUEST/DECLINE/RELEASE.
+    uint32_t yiaddr_be;
     bool     has_hostname;
     bool     has_vendor_class;
     bool     has_server_ip;
+    bool     has_chaddr;
+    bool     has_yiaddr;
 };
 
 /// Decode a DHCP packet (BOOTP header + options). `payload` is the raw UDP

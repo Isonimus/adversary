@@ -51,8 +51,23 @@ bool parseDhcp(const uint8_t* payload, size_t len, DhcpParseResult* out) {
         return false;
     }
 
+    // BOOTP fixed-header binding (slice-0236). Trust CHADDR only when the
+    // link type is Ethernet (htype=1) with hlen=6; other hardware types pad
+    // CHADDR differently and relayed responses can carry htype=0 with sentinel
+    // bytes we must not read as a MAC. yiaddr is populated by the server on
+    // OFFER/ACK and zero on client-sent messages, so has_yiaddr gates the
+    // engine from writing a (real-MAC, 0.0.0.0) row.
+    if (payload[1] == 0x01 && payload[2] == 0x06) {
+        std::memcpy(out->chaddr, payload + 28, 6);
+        bool chaddr_zero = (out->chaddr[0] | out->chaddr[1] | out->chaddr[2] |
+                            out->chaddr[3] | out->chaddr[4] | out->chaddr[5]) == 0;
+        if (!chaddr_zero) out->has_chaddr = true;
+    }
+    std::memcpy(&out->yiaddr_be, payload + 16, 4);
+    if (out->yiaddr_be != 0) out->has_yiaddr = true;
+
     size_t i = 240;
-    bool parsed_any = false;
+    bool parsed_any = out->has_chaddr || out->has_yiaddr;
     while (i < len) {
         uint8_t tag = payload[i++];
         if (tag == 0x00) continue;           // pad option

@@ -97,6 +97,18 @@ bool firstLabelIsAllDigits(const char* s) {
     }
     return true;
 }
+/// slice-0236 round-3: Android Nearby Share and other opportunistic-presence
+/// mDNS instances publish labels like `nearby-presence-nsd-820` on every
+/// scan. These are per-session service instance ids, not host names; the
+/// trailing digits are an ephemeral session nonce and `-nsd-` marks the
+/// NsdManager-published class. Reject any label that contains either
+/// marker outright.
+bool looksLikeServiceInstanceLabel(const char* s) {
+    if (s == nullptr || s[0] == '\0') return false;
+    if (std::strstr(s, "nearby-presence") != nullptr) return true;
+    if (std::strstr(s, "-nsd-") != nullptr) return true;
+    return false;
+}
 } // namespace
 
 LanReconEngine::HostsLock::HostsLock(LanReconEngine* engine) : engine_(engine) {
@@ -450,31 +462,79 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
     uint32_t parsed_server_ip_be = 0;
     parsed_name[0]   = '\0';
     parsed_banner[0] = '\0';
+    // slice-0236: authoritative (MAC, IP) from BOOTP CHADDR + yiaddr.
+    // Populated only by the DHCP branch when both fields pass the parser's
+    // htype/hlen gate. When set, the commit path binds by (chaddr, yiaddr)
+    // instead of the IP-keyed zero-MAC seed, skipping one ARP round-trip
+    // per DHCP-leased host.
+    bool have_chaddr_bind = false;
+    uint8_t chaddr_bind[6] = {0};
+    uint32_t yiaddr_bind_be = 0;
+    // slice-0236 round-3: set when a client-sent DHCP frame carries CHADDR
+    // but no yiaddr (DISCOVER/REQUEST). We refuse to commit anything for
+    // these frames: the 802.11 addr2 is the gateway BSSID on a bridged
+    // wired client, so any MAC-keyed fallback would paint the gateway row.
+    // The matching OFFER/ACK carries yiaddr and lands on have_chaddr_bind.
+    bool drop_commit = false;
 
     switch (entry.kind) {
         case LanSniffKind::kDhcp: {
             DhcpParseResult r;
             if (parseDhcp(entry.payload, entry.payload_len, &r)) {
-                // slice-0234 amendment (parser hygiene): DHCP server-sent messages
-                // (OFFER=2, ACK=5, NAK=6) come from the gateway/DHCP server with
-                // sender_ip == server_ip. The server may echo the client's Option 12
-                // hostname back in the ACK, so attributing it to sender_ip would
-                // paint the client's name onto the gateway row (observed as "iPhone"
-                // appearing on the gateway). The hostname + vendor class belong to
-                // the client; slice-0236 (CHADDR + yiaddr) will key by them properly.
-                // Until then, only trust Option 12 and Option 60 on client-sent DHCP.
-                bool from_client = (r.message_type == 1 || r.message_type == 3 ||
-                                    r.message_type == 4 || r.message_type == 7 ||
-                                    r.message_type == 8);
-                if (from_client && r.has_hostname) {
-                    strncpy(parsed_name, r.host_name, sizeof(parsed_name) - 1);
-                    parsed_name[sizeof(parsed_name) - 1] = '\0';
-                    have_name = true;
-                }
-                if (from_client && r.has_vendor_class) {
-                    strncpy(parsed_banner, r.vendor_class, sizeof(parsed_banner) - 1);
-                    parsed_banner[sizeof(parsed_banner) - 1] = '\0';
-                    have_banner = true;
+                if (r.has_chaddr && r.has_yiaddr) {
+                    // slice-0236: CHADDR is the client MAC and yiaddr is the IP the
+                    // server is assigning. Authoritative on OFFER/ACK where the
+                    // sender IP is the gateway's. Hostname + vendor class may be
+                    // trusted here because the row is keyed on the client, not on
+                    // the sender.
+                    have_chaddr_bind = true;
+                    std::memcpy(chaddr_bind, r.chaddr, 6);
+                    yiaddr_bind_be = r.yiaddr_be;
+                    if (r.has_hostname) {
+                        strncpy(parsed_name, r.host_name, sizeof(parsed_name) - 1);
+                        parsed_name[sizeof(parsed_name) - 1] = '\0';
+                        have_name = true;
+                    }
+                    if (r.has_vendor_class) {
+                        strncpy(parsed_banner, r.vendor_class, sizeof(parsed_banner) - 1);
+                        parsed_banner[sizeof(parsed_banner) - 1] = '\0';
+                        have_banner = true;
+                    }
+                } else if (r.has_chaddr) {
+                    // slice-0236 round-3: client-sent DHCP with CHADDR but no
+                    // yiaddr (DISCOVER/REQUEST). Round-2 created a MAC-only row
+                    // with event_ip=0 here, which left an orphan at 0.0.0.0 and
+                    // a duplicate at the real IP once OFFER/ACK's
+                    // backfillMacByIp filled a different (IP-seeded) row. Drop
+                    // the parse on the floor and refuse the MAC-keyed fallback:
+                    // on a bridged wired client, entry.sender_mac is the
+                    // gateway BSSID, and painting any field there repeats the
+                    // Sergio-PC bug. The OFFER/ACK that follows carries yiaddr
+                    // and lands on the have_chaddr_bind path above.
+                    bool from_client = (r.message_type == 1 || r.message_type == 3 ||
+                                        r.message_type == 4 || r.message_type == 7 ||
+                                        r.message_type == 8);
+                    if (from_client) drop_commit = true;
+                } else {
+                    // slice-0234 amendment (parser hygiene): fallback for messages
+                    // that do not pass the CHADDR trust check (htype != 1, relayed
+                    // with sentinel bytes). DHCP server-sent messages (OFFER=2,
+                    // ACK=5, NAK=6) have sender_ip == server_ip, so the client's
+                    // Option 12 hostname echoed back in the ACK would paint onto
+                    // the gateway row. Keep the client-only gate here.
+                    bool from_client = (r.message_type == 1 || r.message_type == 3 ||
+                                        r.message_type == 4 || r.message_type == 7 ||
+                                        r.message_type == 8);
+                    if (from_client && r.has_hostname) {
+                        strncpy(parsed_name, r.host_name, sizeof(parsed_name) - 1);
+                        parsed_name[sizeof(parsed_name) - 1] = '\0';
+                        have_name = true;
+                    }
+                    if (from_client && r.has_vendor_class) {
+                        strncpy(parsed_banner, r.vendor_class, sizeof(parsed_banner) - 1);
+                        parsed_banner[sizeof(parsed_banner) - 1] = '\0';
+                        have_banner = true;
+                    }
                 }
                 if (r.has_server_ip) {
                     have_server_ip = true;
@@ -541,18 +601,46 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
     // before commit. UUID instance labels (mDNS Sonos / Spotify Connect, SSDP USN) and
     // numeric-leading labels (reverse-DNS leaks, IP literals) are never host names.
     if (have_name && (looksLikeUuidPrefix(parsed_name) ||
-                      firstLabelIsAllDigits(parsed_name))) {
+                      firstLabelIsAllDigits(parsed_name) ||
+                      looksLikeServiceInstanceLabel(parsed_name))) {
         have_name = false;
         parsed_name[0] = '\0';
     }
 
+    // slice-0236 round-3: refuse to commit anything for a client-sent DHCP
+    // DISCOVER/REQUEST. entry.sender_mac is the gateway BSSID and
+    // entry.sender_ip is 0, so every commit path below would attribute the
+    // client's frame to the gateway row.
+    if (drop_commit) return;
+
     // Commit: take HostsLock, upsert/find the row, write the extracted fields.
+    // slice-0236: when CHADDR + yiaddr are trusted (DHCP), bind by the real
+    // client (MAC, IP) directly; the on-air sender fields belong to the DHCP
+    // server, not the client. No zero-MAC seed, no ARP RTT.
     int index;
     bool inserted = false;
     uint8_t row_mac[6] = {0};
+    uint32_t event_ip_be = entry.sender_ip_be;
     {
         HostsLock lock(this);
-        if (entry.sender_ip_be != 0) {
+        if (have_chaddr_bind) {
+            int backfill = hosts_.backfillMacByIp(chaddr_bind, yiaddr_bind_be, millis());
+            if (backfill >= 0) {
+                index = backfill;
+                inserted = true;  // first-insert semantics: the row just learned its MAC
+            } else {
+                auto res = hosts_.upsertArp(chaddr_bind, yiaddr_bind_be, millis());
+                index = res.index;
+                inserted = res.inserted;
+            }
+            event_ip_be = yiaddr_bind_be;
+            if (inserted && index >= 0) {
+                char vendor[12];
+                if (lookupOui(chaddr_bind, vendor, sizeof(vendor))) {
+                    hosts_.setVendor(index, vendor);
+                }
+            }
+        } else if (entry.sender_ip_be != 0) {
             int existing = hosts_.findByIp(entry.sender_ip_be);
             if (existing >= 0) {
                 index = existing;
@@ -579,7 +667,7 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
         }
         if (index < 0) return;
 
-        if (inserted && entry.sender_ip_be == 0) {
+        if (inserted && !have_chaddr_bind && entry.sender_ip_be == 0) {
             char vendor[12];
             if (lookupOui(entry.sender_mac, vendor, sizeof(vendor))) {
                 hosts_.setVendor(index, vendor);
@@ -606,7 +694,7 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
         strncpy(ev.payload.lanHost.ssid, ssid_, sizeof(ev.payload.lanHost.ssid) - 1);
         ev.payload.lanHost.ssid[sizeof(ev.payload.lanHost.ssid) - 1] = '\0';
         memcpy(ev.payload.lanHost.mac, row_mac, 6);
-        ev.payload.lanHost.ip         = entry.sender_ip_be;
+        ev.payload.lanHost.ip         = event_ip_be;
         ev.payload.lanHost.ports_mask = 0;
         ev.payload.lanHost.banner[0]  = '\0';
         if (!EventBus::getInstance().queue(ev)) {
@@ -737,14 +825,20 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
         target_ip             = host.ip;
         host.ports_mask      &= ~scope_mask;
         preserved_other_mask  = host.ports_mask;
-        if (scope == LanProbeScope::TCP) {
-            // Banner is a TCP-derived field; wipe it only when running the TCP leg.
-            host.banner[0] = '\0';
-        } else {
-            // Name is a UDP-leg (SSDP) derived field; wipe on UDP rescan so a host
-            // that stops advertising UPnP does not keep a stale name.
-            host.name[0] = '\0';
-        }
+        // slice-0236 hotfix: do NOT wipe host.name on UDP rescan, and do NOT
+        // wipe host.banner on TCP rescan. The pre-slice-0234 code assumed both
+        // fields were exclusively active-probe-derived (name from SSDP UPnP
+        // friendlyName; banner from HTTP GET on 80/8080) and wiped them so a
+        // host that stopped answering would not keep a stale value. Since
+        // slice-0234 both are populated passively: h.name from DHCP hostname,
+        // mDNS instance, NBNS; h.banner from DHCP Option 60 vendor-class, mDNS
+        // service type, SSDP SERVER/USER-AGENT. Slice-0236 adds the DHCP
+        // CHADDR path. The old wipe destroyed hard-won passive content on
+        // every rescan and, combined with shouldCommitProbeName's first-wins
+        // (name) and the empty-local gate (banner, see commit below), left the
+        // row name-less / banner-less whenever the active probe did not find a
+        // replacement. The commit path handles precedence correctly without
+        // the pre-wipe.
         host.probing = 1;
         publishHostUpdate(host);
     }
@@ -934,14 +1028,19 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
         const bool cancelled = cancel_probe_.load() || cancel_.load();
         if (cancelled) {
             // Restore the other-scope bits that were live before the probe wipe.
+            // slice-0236 hotfix: host.banner is no longer wiped at probe start,
+            // so there is nothing to restore here either.
             host.ports_mask = preserved_other_mask;
-            if (scope == LanProbeScope::TCP) {
-                host.banner[0] = '\0';
-            }
             // last_probed_ms is not advanced on cancel.
         } else {
             host.ports_mask = preserved_other_mask | local_mask;
-            if (scope == LanProbeScope::TCP) {
+            if (scope == LanProbeScope::TCP && local_banner[0] != '\0') {
+                // slice-0236 hotfix: only overwrite host.banner when the TCP
+                // leg actually harvested one. An empty local_banner must not
+                // clobber a passive banner (DHCP vendor-class / mDNS service
+                // type / SSDP SERVER). Last-writer-wins among real banners is
+                // preserved: a fresh HTTP banner still overrides the passive
+                // text when the probe succeeds.
                 strncpy(host.banner, local_banner, sizeof(host.banner) - 1);
                 host.banner[sizeof(host.banner) - 1] = '\0';
             }

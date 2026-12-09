@@ -18,9 +18,14 @@ using namespace adversary;
 // ============================================================================
 
 // Build a minimal DHCP packet: BOOTP header (236 B) + magic cookie + options.
-// options is a TLV byte sequence terminated with 0xFF.
+// options is a TLV byte sequence terminated with 0xFF. The op/htype/hlen trio
+// is set to the Ethernet reply shape (op=2, htype=1, hlen=6) so slice-0236's
+// CHADDR trust check is satisfied unless a test deliberately overwrites it.
 static size_t buildDhcp(uint8_t* out, const uint8_t* options, size_t olen) {
     std::memset(out, 0, 240);
+    out[0] = 0x02;  // op = BOOTREPLY
+    out[1] = 0x01;  // htype = Ethernet
+    out[2] = 0x06;  // hlen  = 6
     out[236] = 0x63; out[237] = 0x82; out[238] = 0x53; out[239] = 0x63;
     std::memcpy(out + 240, options, olen);
     return 240 + olen;
@@ -52,6 +57,48 @@ void test_dhcp_rejects_bad_cookie() {
     buf[236] = 0x00; buf[237] = 0x00; buf[238] = 0x00; buf[239] = 0x00;
     DhcpParseResult r;
     TEST_ASSERT_FALSE(parseDhcp(buf, sizeof(buf), &r));
+}
+
+// slice-0236 regression: CHADDR + yiaddr lifted out of the BOOTP header.
+void test_dhcp_parses_chaddr_and_yiaddr_from_bootp_header() {
+    uint8_t opts[] = { 53, 1, 5, 0xFF };  // ACK
+    uint8_t buf[300];
+    size_t n = buildDhcp(buf, opts, sizeof(opts));
+    // yiaddr at offset 16: 192.168.1.42
+    buf[16] = 192; buf[17] = 168; buf[18] = 1; buf[19] = 42;
+    // chaddr at offset 28: aa:bb:cc:dd:ee:ff (first 6 of the 16 B field)
+    buf[28] = 0xAA; buf[29] = 0xBB; buf[30] = 0xCC;
+    buf[31] = 0xDD; buf[32] = 0xEE; buf[33] = 0xFF;
+
+    DhcpParseResult r;
+    TEST_ASSERT_TRUE(parseDhcp(buf, n, &r));
+    TEST_ASSERT_TRUE(r.has_chaddr);
+    TEST_ASSERT_EQUAL_UINT8(0xAA, r.chaddr[0]);
+    TEST_ASSERT_EQUAL_UINT8(0xBB, r.chaddr[1]);
+    TEST_ASSERT_EQUAL_UINT8(0xFF, r.chaddr[5]);
+    TEST_ASSERT_TRUE(r.has_yiaddr);
+    // yiaddr_be is big-endian on the wire, memcpy'd verbatim: byte 0 = 192.
+    TEST_ASSERT_EQUAL_UINT8(192, reinterpret_cast<const uint8_t*>(&r.yiaddr_be)[0]);
+    TEST_ASSERT_EQUAL_UINT8(42,  reinterpret_cast<const uint8_t*>(&r.yiaddr_be)[3]);
+}
+
+// slice-0236 regression: non-Ethernet htype or wrong hlen must not populate
+// has_chaddr. An htype=0 relay sentinel or hlen=16 (Token Ring et al.) pads
+// CHADDR differently and must not land as a MAC on the host table.
+void test_dhcp_skips_chaddr_for_non_ethernet_htype() {
+    uint8_t opts[] = { 53, 1, 5, 0xFF };
+    uint8_t buf[300];
+    size_t n = buildDhcp(buf, opts, sizeof(opts));
+    buf[1] = 0x00;  // htype = unknown
+    buf[16] = 192; buf[17] = 168; buf[18] = 1; buf[19] = 42;
+    buf[28] = 0xAA; buf[29] = 0xBB; buf[30] = 0xCC;
+    buf[31] = 0xDD; buf[32] = 0xEE; buf[33] = 0xFF;
+
+    DhcpParseResult r;
+    parseDhcp(buf, n, &r);
+    TEST_ASSERT_FALSE(r.has_chaddr);
+    // yiaddr still parses: it is a BOOTP field, not link-type-dependent.
+    TEST_ASSERT_TRUE(r.has_yiaddr);
 }
 
 void test_dhcp_truncated_option_stops_cleanly() {
@@ -297,6 +344,8 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_dhcp_parse_hostname_and_vendor);
     RUN_TEST(test_dhcp_rejects_bad_cookie);
+    RUN_TEST(test_dhcp_parses_chaddr_and_yiaddr_from_bootp_header);
+    RUN_TEST(test_dhcp_skips_chaddr_for_non_ethernet_htype);
     RUN_TEST(test_dhcp_truncated_option_stops_cleanly);
     RUN_TEST(test_dns_wire_parses_service_type);
     RUN_TEST(test_dns_wire_rejects_too_short);
