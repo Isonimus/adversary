@@ -7,6 +7,7 @@
 #include "lan_recon_engine.h"
 
 #include "lan_probe.h"
+#include "../lan_sniffer/lan_sniffer_parsers.h"
 #include "utils/oui_lookup.h"
 #include "core/event_bus.h"
 #include "core/event_data.h"
@@ -66,6 +67,36 @@ static_assert(LAN_PROBE_TCP_TIMEOUT_MS + LAN_HTTP_TOTAL_CAP_MS < kStopBudgetMs,
 // latency on that path is one TCP connect + one HTTP recv (we check cancel_probe_ at
 // the start of the follow-up, so a prior UDP timeout does not stack). Same bound as
 // the per-port TCP iteration already asserted above; no new invariant required.
+
+// slice-0234 amendment (parser hygiene): guards applied to every parsed name before it
+// lands in h.name. mDNS service instances (Sonos, Spotify Connect, Google Cast) often use
+// a bare UUID as the instance label; SSDP USN carries `uuid:...`. Match the standard
+// 8-4-4-4-12 hex pattern and treat the h.name[24] truncation case (8-4-4-4 = 23 chars)
+// identically: if the first 19 chars look like `xxxxxxxx-xxxx-xxxx-`, it is a UUID.
+bool isHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+bool looksLikeUuidPrefix(const char* s) {
+    if (s == nullptr) return false;
+    if (std::strlen(s) < 19) return false;
+    for (int i = 0; i < 8;  ++i) if (!isHexDigit(s[i])) return false;
+    if (s[8] != '-') return false;
+    for (int i = 9; i < 13; ++i) if (!isHexDigit(s[i])) return false;
+    if (s[13] != '-') return false;
+    for (int i = 14; i < 18; ++i) if (!isHexDigit(s[i])) return false;
+    if (s[18] != '-') return false;
+    return true;
+}
+/// A decoded DNS label of pure digits ("192") is almost always a reverse-DNS
+/// or IP-literal leak, never a hostname. Reject the whole name when the first
+/// label (up to the first '.') is all digits.
+bool firstLabelIsAllDigits(const char* s) {
+    if (s == nullptr || s[0] == '\0') return false;
+    for (const char* p = s; *p != '\0' && *p != '.'; ++p) {
+        if (*p < '0' || *p > '9') return false;
+    }
+    return true;
+}
 } // namespace
 
 LanReconEngine::HostsLock::HostsLock(LanReconEngine* engine) : engine_(engine) {
@@ -253,6 +284,12 @@ void LanReconEngine::runTask() {
             probeHostAt(idx, scope);
             state_.store(LanReconState::DONE);
         } else {
+            // slice-0234 amendment (adversarial-pass finding #1): drain the sniffer
+            // ring every idle tick so passive dispatch keeps feeding ingestDispatched
+            // for the engine's lifetime, not only during the ~2 s sweep window. Without
+            // this the 32-slot ring overflows within seconds on any live LAN and the
+            // DHCP/mDNS/SSDP/NBNS enrichment never fires outside the sweep.
+            drainSnifferOnce();
             vTaskDelay(pdMS_TO_TICKS(50));
         }
     }
@@ -292,15 +329,29 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
     int  res_index = -1;
     {
         HostsLock lock(this);
-        auto res = hosts_.upsertArp(reply.reply_mac, reply.reply_ip_be, millis());
-        res_index = res.index;
-        inserted  = res.inserted;
+        // Backfill path: an IP-seeded row (from a bridged DHCP/mDNS/SSDP/NBNS frame)
+        // exists with a zeroed MAC. When ARP learns the real MAC for that IP, write
+        // it onto the existing row instead of creating a duplicate. Treated as a
+        // first-insert for OUI tagging and event emission: the row is new-to-ARP.
+        int backfill = hosts_.backfillMacByIp(reply.reply_mac, reply.reply_ip_be, millis());
+        if (backfill >= 0) {
+            res_index = backfill;
+            inserted  = true;
+        } else {
+            auto res = hosts_.upsertArp(reply.reply_mac, reply.reply_ip_be, millis());
+            res_index = res.index;
+            inserted  = res.inserted;
+        }
         // slice-0205 / C2: table-full saturation on a new MAC. res.index == -1
         // only on {full && MAC not already present}; existing-MAC refresh at
         // capacity still returns its slot index with inserted=false. Count the
         // true drops so the footer can surface them.
         if (res_index < 0 && !inserted) ++sat_dropped_;
-        if (res_index >= 0 && reply.reply_ip_be == gateway_ip_) {
+        // slice-0234 amendment (parser hygiene): gateway_ip_ == 0 means we
+        // never learned the gateway from the STA. An ARP reply with
+        // reply_ip_be == 0 (ARP probe / ACD per RFC 5227) would otherwise
+        // falsely flag that row as the gateway when both sides compare 0 == 0.
+        if (res_index >= 0 && gateway_ip_ != 0 && reply.reply_ip_be == gateway_ip_) {
             hosts_.setFlag(res_index, LAN_HOST_FLAG_GATEWAY, true);
         }
         // slice-0184: OUI vendor tag on first-insert only. ~30-entry bsearch, cheap under
@@ -327,18 +378,239 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
 }
 
 void LanReconEngine::drainSnifferOnce() {
-    LanSniffArpEntry e;
-    while (sniffer_.pop(&e)) ingestArpReply(e);
+    LanSniffEntry e;
+    while (sniffer_.pop(&e)) ingestSniffEntry(e);
+    // slice-0235: flush any IP-seeded rows produced this pass. netif_default is
+    // null before Wi-Fi is up; the flush is a no-op in that window.
+    flushBackfillArpQueue(netif_default);
 }
 
 void LanReconEngine::drainSnifferWindow(uint32_t window_ms) {
     uint32_t t0 = millis();
     while ((millis() - t0) < window_ms && !cancel_.load()) {
-        LanSniffArpEntry e;
+        LanSniffEntry e;
         if (sniffer_.pop(&e)) {
-            ingestArpReply(e);
+            ingestSniffEntry(e);
         } else {
+            // slice-0235: flush before the sleep so the ARP request goes out
+            // during the reply window, not after it closes.
+            flushBackfillArpQueue(netif_default);
             vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+    // slice-0235 amendment (adversarial-pass finding #10): skip the final flush
+    // on cancel. stop() runs during WiFi teardown; netif_default may be racing
+    // its own dismantle. The queue drains naturally on the next session's start.
+    if (!cancel_.load()) {
+        flushBackfillArpQueue(netif_default);
+    }
+}
+
+void LanReconEngine::queueBackfillArp(uint32_t ip_be) {
+    if (ip_be == 0) return;
+    uint8_t next = static_cast<uint8_t>((backfill_arp_head_ + 1) % kBackfillArpQueueCap);
+    if (next == backfill_arp_tail_) return;  // drop on full
+    backfill_arp_queue_[backfill_arp_head_] = ip_be;
+    backfill_arp_head_ = next;
+}
+
+void LanReconEngine::flushBackfillArpQueue(void* netif_handle) {
+    if (!netif_handle) return;
+    while (backfill_arp_tail_ != backfill_arp_head_) {
+        uint32_t ip_be = backfill_arp_queue_[backfill_arp_tail_];
+        backfill_arp_tail_ = static_cast<uint8_t>(
+            (backfill_arp_tail_ + 1) % kBackfillArpQueueCap);
+        sendArpRequest(netif_handle, ip_be);
+    }
+}
+
+void LanReconEngine::ingestSniffEntry(const LanSniffEntry& entry) {
+    if (entry.kind == LanSniffKind::kArp) {
+        LanSniffArpEntry arp;
+        if (extractArp(entry, &arp)) ingestArpReply(arp);
+        return;
+    }
+    ingestDispatched(entry);
+}
+
+void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
+    // Drop frames from our own station. We never want to ingest ourselves.
+    if (memcmp(entry.sender_mac, self_mac_, 6) == 0) return;
+    if (entry.sender_ip_be != 0 && entry.sender_ip_be == self_ip_) return;
+
+    // slice-0234 amendment (adversarial-pass finding #3): parse into stack-locals first,
+    // OUTSIDE the hosts lock. The parsers walk entry.payload only (stack memory, no table
+    // access), and the lock is only needed to commit the extracted fields. Keeps the UI
+    // task on core 1 from stalling on a deep mDNS pointer chase.
+    bool have_name     = false;
+    bool have_banner   = false;
+    char parsed_name[64];
+    char parsed_banner[64];
+    bool have_server_ip = false;
+    uint32_t parsed_server_ip_be = 0;
+    parsed_name[0]   = '\0';
+    parsed_banner[0] = '\0';
+
+    switch (entry.kind) {
+        case LanSniffKind::kDhcp: {
+            DhcpParseResult r;
+            if (parseDhcp(entry.payload, entry.payload_len, &r)) {
+                // slice-0234 amendment (parser hygiene): DHCP server-sent messages
+                // (OFFER=2, ACK=5, NAK=6) come from the gateway/DHCP server with
+                // sender_ip == server_ip. The server may echo the client's Option 12
+                // hostname back in the ACK, so attributing it to sender_ip would
+                // paint the client's name onto the gateway row (observed as "iPhone"
+                // appearing on the gateway). The hostname + vendor class belong to
+                // the client; slice-0236 (CHADDR + yiaddr) will key by them properly.
+                // Until then, only trust Option 12 and Option 60 on client-sent DHCP.
+                bool from_client = (r.message_type == 1 || r.message_type == 3 ||
+                                    r.message_type == 4 || r.message_type == 7 ||
+                                    r.message_type == 8);
+                if (from_client && r.has_hostname) {
+                    strncpy(parsed_name, r.host_name, sizeof(parsed_name) - 1);
+                    parsed_name[sizeof(parsed_name) - 1] = '\0';
+                    have_name = true;
+                }
+                if (from_client && r.has_vendor_class) {
+                    strncpy(parsed_banner, r.vendor_class, sizeof(parsed_banner) - 1);
+                    parsed_banner[sizeof(parsed_banner) - 1] = '\0';
+                    have_banner = true;
+                }
+                if (r.has_server_ip) {
+                    have_server_ip = true;
+                    parsed_server_ip_be = r.server_ip_be;
+                }
+            }
+            break;
+        }
+        case LanSniffKind::kMdns:
+        case LanSniffKind::kLlmnr: {
+            DnsWireParseResult r;
+            if (parseDnsWire(entry.payload, entry.payload_len, &r)) {
+                if (r.has_host_name) {
+                    strncpy(parsed_name, r.host_name, sizeof(parsed_name) - 1);
+                    parsed_name[sizeof(parsed_name) - 1] = '\0';
+                    have_name = true;
+                }
+                if (r.has_service_type) {
+                    strncpy(parsed_banner, r.service_type, sizeof(parsed_banner) - 1);
+                    parsed_banner[sizeof(parsed_banner) - 1] = '\0';
+                    have_banner = true;
+                }
+            }
+            break;
+        }
+        case LanSniffKind::kSsdp: {
+            SsdpParseResult r;
+            if (parseSsdp(entry.payload, entry.payload_len, &r)) {
+                const char* best = r.has_server     ? r.server
+                                 : r.has_user_agent ? r.user_agent
+                                                     : "";
+                if (best[0] != '\0') {
+                    strncpy(parsed_banner, best, sizeof(parsed_banner) - 1);
+                    parsed_banner[sizeof(parsed_banner) - 1] = '\0';
+                    have_banner = true;
+                }
+            }
+            break;
+        }
+        case LanSniffKind::kNbns: {
+            NbnsParseResult r;
+            if (parseNbns(entry.payload, entry.payload_len, &r) && r.has_name) {
+                // slice-0234 amendment (parser hygiene): drop NetBIOS group names.
+                // Suffixes 0x1B (domain master), 0x1C (domain group), 0x1D (master
+                // browser), 0x1E (browser election) are always group-scoped.
+                // Suffix 0x00 is ambiguous between a workstation (unique) and a
+                // workgroup (group); the NB_FLAGS G bit parsed by parseNbns is the
+                // only reliable discriminator, which is why `r.is_group` exists.
+                bool suffix_group_only = (r.suffix == 0x1B || r.suffix == 0x1C ||
+                                          r.suffix == 0x1D || r.suffix == 0x1E);
+                if (!r.is_group && !suffix_group_only) {
+                    strncpy(parsed_name, r.netbios_name, sizeof(parsed_name) - 1);
+                    parsed_name[sizeof(parsed_name) - 1] = '\0';
+                    have_name = true;
+                }
+            }
+            break;
+        }
+        case LanSniffKind::kArp:
+            break;  // handled by ingestSniffEntry caller path
+    }
+
+    // slice-0234 amendment (parser hygiene): final sanity filter on the parsed name
+    // before commit. UUID instance labels (mDNS Sonos / Spotify Connect, SSDP USN) and
+    // numeric-leading labels (reverse-DNS leaks, IP literals) are never host names.
+    if (have_name && (looksLikeUuidPrefix(parsed_name) ||
+                      firstLabelIsAllDigits(parsed_name))) {
+        have_name = false;
+        parsed_name[0] = '\0';
+    }
+
+    // Commit: take HostsLock, upsert/find the row, write the extracted fields.
+    int index;
+    bool inserted = false;
+    uint8_t row_mac[6] = {0};
+    {
+        HostsLock lock(this);
+        if (entry.sender_ip_be != 0) {
+            int existing = hosts_.findByIp(entry.sender_ip_be);
+            if (existing >= 0) {
+                index = existing;
+                // slice-0235 amendment (adversarial-pass finding #5): if an earlier
+                // passive frame IP-seeded this row and ARP hasn't backfilled the MAC
+                // yet (burst past queue cap, or host doesn't answer ARP), re-queue the
+                // targeted ARP on every subsequent passive frame so the window keeps
+                // moving. queueBackfillArp drops on full, so this is bounded.
+                const LanHost& peek = hosts_.at(static_cast<size_t>(index));
+                bool row_mac_zero = (peek.mac[0] | peek.mac[1] | peek.mac[2]
+                                   | peek.mac[3] | peek.mac[4] | peek.mac[5]) == 0;
+                if (row_mac_zero) queueBackfillArp(entry.sender_ip_be);
+            } else {
+                uint8_t zero_mac[6] = {0};
+                auto res = hosts_.upsertArp(zero_mac, entry.sender_ip_be, millis());
+                index = res.index;
+                inserted = res.inserted;
+                if (inserted) queueBackfillArp(entry.sender_ip_be);
+            }
+        } else {
+            auto res = hosts_.upsertArp(entry.sender_mac, entry.sender_ip_be, millis());
+            index = res.index;
+            inserted = res.inserted;
+        }
+        if (index < 0) return;
+
+        if (inserted && entry.sender_ip_be == 0) {
+            char vendor[12];
+            if (lookupOui(entry.sender_mac, vendor, sizeof(vendor))) {
+                hosts_.setVendor(index, vendor);
+            }
+        }
+
+        LanHost& h = const_cast<LanHost&>(hosts_.at(static_cast<size_t>(index)));
+        if (have_name && h.name[0] == '\0') {
+            strncpy(h.name, parsed_name, sizeof(h.name) - 1);
+            h.name[sizeof(h.name) - 1] = '\0';
+        }
+        if (have_banner && h.banner[0] == '\0') {
+            strncpy(h.banner, parsed_banner, sizeof(h.banner) - 1);
+            h.banner[sizeof(h.banner) - 1] = '\0';
+        }
+        if (have_server_ip && gateway_ip_ == 0) {
+            gateway_ip_ = parsed_server_ip_be;
+        }
+        memcpy(row_mac, h.mac, 6);
+    }
+
+    if (inserted) {
+        EventData ev(EventType::LAN_HOST_DISCOVERED);
+        strncpy(ev.payload.lanHost.ssid, ssid_, sizeof(ev.payload.lanHost.ssid) - 1);
+        ev.payload.lanHost.ssid[sizeof(ev.payload.lanHost.ssid) - 1] = '\0';
+        memcpy(ev.payload.lanHost.mac, row_mac, 6);
+        ev.payload.lanHost.ip         = entry.sender_ip_be;
+        ev.payload.lanHost.ports_mask = 0;
+        ev.payload.lanHost.banner[0]  = '\0';
+        if (!EventBus::getInstance().queue(ev)) {
+            LOG_W("LANENG", "event queue full, dropped LAN_HOST_DISCOVERED (dispatched)");
         }
     }
 }
@@ -611,7 +883,11 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
                                       static_cast<unsigned>(ntohl(target_ip)),
                                       static_cast<unsigned>(ntohl(up_ip_be)));
                             } else if (d == SsdpFollowupDecision::BAD_PORT) {
-                                LOG_W("LANENG",
+                                // slice-0200 SSRF guard working as designed: Webmin / admin-console
+                                // ports (e.g. 10000) are deliberately not on the allow-list. Not a
+                                // warning in the field; demoted to DEBUG so it stays silent at the
+                                // INFO default and only surfaces in debug builds.
+                                LOG_D("LANENG",
                                       "ssdp: LOCATION port %u outside allow-list rejected",
                                       static_cast<unsigned>(up_port));
                             }

@@ -22,14 +22,56 @@ namespace adversary {
 
 namespace {
 
+/// LLC/SNAP header prefix: AA AA 03 00 00 00 (DSAP/SSAP/UI + RFC-1042 OUI).
+/// The ethertype follows at offset +6 (2 bytes, big-endian).
+constexpr uint8_t kSnapPrefix[6] = { 0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00 };
+
 /// LLC/SNAP + ARP ethertype signature: AA AA 03 00 00 00 08 06.
-/// First 3 bytes are the 802.2 LLC (DSAP 0xAA, SSAP 0xAA, control 0x03 = UI),
-/// next 3 bytes are the SNAP OUI (00 00 00 = RFC 1042 / ethernet pass-through),
-/// final 2 bytes are the ethertype (0x0806 = ARP).
+/// Kept as a named constant for the ARP fast-path and the native tests.
 constexpr uint8_t kArpSnap[8] = { 0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00, 0x08, 0x06 };
 
 /// ARP OPER=reply at frame[sig_at + 8 + 6/7] (16-bit big-endian field).
 constexpr uint16_t kArpOpReply = 0x0002;
+
+/// Ethertypes.
+constexpr uint16_t kEthertypeArp  = 0x0806;
+constexpr uint16_t kEthertypeIpv4 = 0x0800;
+
+/// IPv4 protocol numbers.
+constexpr uint8_t kIpProtoUdp = 17;
+
+/// IPv4 UDP destination port → LanSniffKind dispatch table. constexpr so the
+/// compiler folds this into a tight switch. Keep entries sorted by port for
+/// readability. ADR-0233.
+struct PortDispatch {
+    uint16_t     dst_port;
+    LanSniffKind kind;
+};
+constexpr PortDispatch kUdpDispatch[] = {
+    {   67, LanSniffKind::kDhcp  },  // DHCP server
+    {   68, LanSniffKind::kDhcp  },  // DHCP client
+    {  137, LanSniffKind::kNbns  },  // NetBIOS Name Service
+    { 1900, LanSniffKind::kSsdp  },  // SSDP (UPnP)
+    { 5353, LanSniffKind::kMdns  },  // mDNS
+    { 5355, LanSniffKind::kLlmnr },  // LLMNR
+};
+
+/// Look up a UDP destination port in the dispatch table. Returns true and sets
+/// *out_kind on a hit. constexpr so the lookup is compile-time for literals.
+inline bool IRAM_ATTR lookupUdpKind(uint16_t dst_port, LanSniffKind* out_kind) {
+    for (const auto& e : kUdpDispatch) {
+        if (e.dst_port == dst_port) {
+            *out_kind = e.kind;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Read a big-endian 16-bit value from an unaligned pointer.
+inline uint16_t IRAM_ATTR be16(const uint8_t* p) {
+    return (static_cast<uint16_t>(p[0]) << 8) | p[1];
+}
 
 /// Parse the 802.11 Frame Control to compute the MAC-header length for a Data
 /// frame. Returns -1 if the frame is not a Data frame. All variants we care
@@ -77,7 +119,7 @@ int IRAM_ATTR LanSniffer::detectArpBodyOffset(const uint8_t* frame, size_t len) 
     return hlen;
 }
 
-void IRAM_ATTR LanSniffer::push(const LanSniffArpEntry& e) {
+void IRAM_ATTR LanSniffer::push(const LanSniffEntry& e) {
     uint32_t h    = head_.load(std::memory_order_relaxed);
     uint32_t next = (h + 1) % kCapacity;
     if (next == tail_.load(std::memory_order_acquire)) {
@@ -89,7 +131,7 @@ void IRAM_ATTR LanSniffer::push(const LanSniffArpEntry& e) {
     pushed_.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool LanSniffer::pop(LanSniffArpEntry* out) {
+bool LanSniffer::pop(LanSniffEntry* out) {
     if (out == nullptr) return false;
     uint32_t t = tail_.load(std::memory_order_relaxed);
     if (t == head_.load(std::memory_order_acquire)) return false;
@@ -98,10 +140,28 @@ bool LanSniffer::pop(LanSniffArpEntry* out) {
     return true;
 }
 
+bool LanSniffer::popArp(LanSniffArpEntry* out) {
+    if (out == nullptr) return false;
+    uint32_t t = tail_.load(std::memory_order_relaxed);
+    if (t == head_.load(std::memory_order_acquire)) return false;
+    // Peek without consuming: a non-kArp entry belongs to another consumer path.
+    if (ring_[t].kind != LanSniffKind::kArp) return false;
+    LanSniffEntry peek = ring_[t];
+    tail_.store((t + 1) % kCapacity, std::memory_order_release);
+    return extractArp(peek, out);
+}
+
+bool extractArp(const LanSniffEntry& in, LanSniffArpEntry* out) {
+    if (out == nullptr || in.kind != LanSniffKind::kArp) return false;
+    std::memcpy(out->reply_mac, in.sender_mac, 6);
+    out->reply_ip_be = in.sender_ip_be;
+    return true;
+}
+
 #ifdef ESP32
 
-// Runs in the WiFi driver's task context. Fast-path only: signature check,
-// op filter, field extraction, ring push. No logging, no allocation.
+// Runs in the WiFi driver's task context. Fast-path only: ethertype classify,
+// dispatch, memcpy payload, ring push. No logging, no allocation. ADR-0233.
 void IRAM_ATTR LanSniffer::rxTrampoline(void* buf, wifi_promiscuous_pkt_type_t type) {
     if (type != WIFI_PKT_DATA) return;
     LanSniffer* self = g_instance_;
@@ -109,27 +169,77 @@ void IRAM_ATTR LanSniffer::rxTrampoline(void* buf, wifi_promiscuous_pkt_type_t t
 
     auto* pkt = static_cast<wifi_promiscuous_pkt_t*>(buf);
     int len = pkt->rx_ctrl.sig_len;
-    if (len < 24 + 8 + 28) return;
+    if (len < 24 + 8) return;  // MAC header + minimum LLC/SNAP
 
     const uint8_t* p = pkt->payload;
-    int sig_at = detectArpBodyOffset(p, static_cast<size_t>(len));
-    if (sig_at < 0) return;
+    int hlen = macHeaderLen(p[0], p[1]);
+    if (hlen < 0) return;
+    if (static_cast<size_t>(hlen) + 8 > static_cast<size_t>(len)) return;
 
-    // ARP header starts at sig_at + 8. OPER is 2B big-endian at offset +6/+7.
-    const uint8_t* arp = p + sig_at + 8;
-    uint16_t oper = (static_cast<uint16_t>(arp[6]) << 8) | arp[7];
-    if (oper != kArpOpReply) return;
+    // LLC/SNAP prefix check (DSAP/SSAP/UI + RFC-1042 OUI). Any 802.1h/other
+    // encapsulation we do not handle.
+    if (std::memcmp(p + hlen, kSnapPrefix, 6) != 0) return;
+    uint16_t ethertype = be16(p + hlen + 6);
 
-    // Belt-and-braces: confirm the ARP magic matches IPv4-over-Ethernet. Guards
-    // against a stray LLC/SNAP + 0x0806 match in an oddly-framed non-ARP body.
-    if (arp[0] != 0x00 || arp[1] != 0x01) return;       // HTYPE = 1
-    if (arp[2] != 0x08 || arp[3] != 0x00) return;       // PTYPE = IPv4
-    if (arp[4] != 6    || arp[5] != 4)    return;       // HLEN, PLEN
+    // L2 source: 802.11 address 2 (transmitter). Address layout varies by
+    // ToDS/FromDS, but address 2 is the TX MAC in every non-4-address data frame
+    // we see on a STA interface, which is the right identity for "the host on
+    // the LAN this frame came from".
+    const uint8_t* src_mac = p + 10;
 
-    LanSniffArpEntry e{};
-    std::memcpy(e.reply_mac, arp + 8, 6);               // SHA
-    std::memcpy(&e.reply_ip_be, arp + 14, 4);           // SPA, network order on the wire
-    self->push(e);
+    const uint8_t* payload = p + hlen + 8;
+    int payload_len = len - (hlen + 8);
+    if (payload_len <= 0) return;
+
+    if (ethertype == kEthertypeArp) {
+        if (payload_len < 28) return;  // ARP body: HTYPE(2)+PTYPE(2)+HLEN+PLEN+OP(2)+SHA(6)+SPA(4)+THA(6)+TPA(4)
+        uint16_t oper = be16(payload + 6);
+        if (oper != kArpOpReply) return;
+        if (payload[0] != 0x00 || payload[1] != 0x01) return;  // HTYPE = Ethernet
+        if (payload[2] != 0x08 || payload[3] != 0x00) return;  // PTYPE = IPv4
+        if (payload[4] != 6    || payload[5] != 4)    return;  // HLEN=6, PLEN=4
+
+        LanSniffEntry e{};
+        e.kind = LanSniffKind::kArp;
+        std::memcpy(e.sender_mac, payload + 8, 6);     // ARP SHA
+        std::memcpy(&e.sender_ip_be, payload + 14, 4); // ARP SPA (network order)
+        e.payload_len = 0;
+        self->push(e);
+        return;
+    }
+
+    if (ethertype == kEthertypeIpv4) {
+        if (payload_len < 20) return;  // minimum IPv4 header
+        uint8_t ihl_bytes = (payload[0] & 0x0F) * 4;
+        if (ihl_bytes < 20 || ihl_bytes > payload_len) return;
+        if (payload[9] != kIpProtoUdp) return;
+
+        const uint8_t* udp = payload + ihl_bytes;
+        int udp_len = payload_len - ihl_bytes;
+        if (udp_len < 8) return;  // minimum UDP header
+
+        uint16_t dst_port = be16(udp + 2);
+        LanSniffKind kind;
+        if (!lookupUdpKind(dst_port, &kind)) return;
+
+        const uint8_t* udp_payload = udp + 8;
+        int udp_payload_len = udp_len - 8;
+        if (udp_payload_len <= 0) return;
+
+        LanSniffEntry e{};
+        e.kind = kind;
+        std::memcpy(e.sender_mac, src_mac, 6);
+        std::memcpy(&e.sender_ip_be, payload + 12, 4);  // IPv4 src addr (network order)
+        int copy_bytes = udp_payload_len > static_cast<int>(kLanSniffMaxPayload)
+                           ? static_cast<int>(kLanSniffMaxPayload)
+                           : udp_payload_len;
+        std::memcpy(e.payload, udp_payload, copy_bytes);
+        e.payload_len = static_cast<uint16_t>(copy_bytes);
+        self->push(e);
+        return;
+    }
+
+    // Any other ethertype: not dispatched. Silently drop.
 }
 
 bool LanSniffer::start() {
@@ -217,7 +327,7 @@ void LanSniffer::stop() {
     active_.store(false);
 }
 
-bool LanSniffer::testPush(const LanSniffArpEntry& e) {
+bool LanSniffer::testPush(const LanSniffEntry& e) {
     uint32_t h    = head_.load(std::memory_order_relaxed);
     uint32_t next = (h + 1) % kCapacity;
     if (next == tail_.load(std::memory_order_acquire)) {
@@ -228,6 +338,15 @@ bool LanSniffer::testPush(const LanSniffArpEntry& e) {
     head_.store(next, std::memory_order_release);
     pushed_.fetch_add(1, std::memory_order_relaxed);
     return true;
+}
+
+bool LanSniffer::testPush(const LanSniffArpEntry& arp) {
+    LanSniffEntry e{};
+    e.kind = LanSniffKind::kArp;
+    std::memcpy(e.sender_mac, arp.reply_mac, 6);
+    e.sender_ip_be = arp.reply_ip_be;
+    e.payload_len = 0;
+    return testPush(e);
 }
 
 void LanSniffer::rxTrampoline(void*, int) {}  // unused on native

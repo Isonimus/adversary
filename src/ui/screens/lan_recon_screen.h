@@ -100,6 +100,9 @@ public:
      * refresh its snapshot without touching the engine pointer.
      */
     static bool readHostByMac(const uint8_t mac[6], LanHost& out);
+    /// slice-0234 amendment (adversarial-pass finding #2): IP-keyed read for rows
+    /// that were IP-seeded from bridged passive traffic and have a zeroed MAC.
+    static bool readHostByIp(uint32_t ip_be, LanHost& out);
 
 private:
     void drawList(Canvas& canvas);

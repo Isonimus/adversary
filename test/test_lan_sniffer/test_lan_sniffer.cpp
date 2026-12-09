@@ -139,12 +139,12 @@ void test_ring_fifo_single_producer_single_consumer() {
     }
     for (uint32_t i = 1; i <= 5; ++i) {
         LanSniffArpEntry out{};
-        TEST_ASSERT_TRUE(s.pop(&out));
+        TEST_ASSERT_TRUE(s.popArp(&out));
         TEST_ASSERT_EQUAL_UINT32(i, out.reply_ip_be);
         TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(i), out.reply_mac[5]);
     }
     LanSniffArpEntry out{};
-    TEST_ASSERT_FALSE(s.pop(&out));
+    TEST_ASSERT_FALSE(s.popArp(&out));
     TEST_ASSERT_EQUAL_UINT32(0, s.dropped());
     TEST_ASSERT_EQUAL_UINT32(5, s.pushed());
     s.stop();
@@ -167,7 +167,7 @@ void test_ring_overflow_bumps_drop_counter() {
     TEST_ASSERT_EQUAL_UINT32(static_cast<uint32_t>(usable), s.pushed());
     for (size_t i = 0; i < usable; ++i) {
         LanSniffArpEntry out{};
-        TEST_ASSERT_TRUE(s.pop(&out));
+        TEST_ASSERT_TRUE(s.popArp(&out));
         TEST_ASSERT_EQUAL_UINT32(static_cast<uint32_t>(i + 1), out.reply_ip_be);
     }
     s.stop();

@@ -169,6 +169,23 @@ private:
     void drainSnifferWindow(uint32_t window_ms);
     /// Upsert one parsed ARP reply into hosts_ with OUI tag + event emit.
     void ingestArpReply(const LanSniffArpEntry& reply);
+    /// Route one sniffed frame to the right ingest path based on `entry.kind`.
+    /// kArp → ingestArpReply; everything else → ingestDispatched. slice-0234.
+    void ingestSniffEntry(const LanSniffEntry& entry);
+    /// Parse and fold a non-ARP sniffed frame (DHCP/mDNS/NBNS/SSDP/LLMNR) into
+    /// the LanHost record identified by the sender MAC. No-op if the MAC is not
+    /// yet in the table (ARP discovery seeds the host; the dispatched protocols
+    /// enrich an existing entry). slice-0234.
+    void ingestDispatched(const LanSniffEntry& entry);
+    /// slice-0235: push an IP to the targeted-ARP backfill queue. Single-producer
+    /// (worker task only), drop-on-full. Called when ingestDispatched IP-seeds a
+    /// fresh row so the MAC lands within one drain tick instead of waiting for
+    /// the next sweep.
+    void queueBackfillArp(uint32_t ip_be);
+    /// slice-0235: fire one broadcast ARP request per queued IP, through the
+    /// netif the caller already holds. Called from the drain callers after each
+    /// pass so the request goes out before the reply window closes.
+    void flushBackfillArpQueue(void* netif_handle);
     void probeHostAt(int index, LanProbeScope scope);
     void publishHostUpdate(const LanHost& host);
 #endif
@@ -195,6 +212,14 @@ private:
     /// slice-0201 / release-blocker A3.
     std::atomic<bool> leaked_;
     std::atomic<LanReconState> state_;
+    /// slice-0235 targeted ARP backfill queue. Fixed 8 slots, same-task producer
+    /// and consumer so no atomics. Drop-on-full is fine: a dropped IP will be
+    /// re-pushed only if a later passive frame IP-seeds a *new* row for it, which
+    /// cannot happen (the first push already did).
+    static constexpr size_t kBackfillArpQueueCap = 8;
+    uint32_t          backfill_arp_queue_[kBackfillArpQueueCap] = {};
+    uint8_t           backfill_arp_head_ = 0;
+    uint8_t           backfill_arp_tail_ = 0;
 #ifdef ESP32
     TaskHandle_t      task_;
     SemaphoreHandle_t hosts_mutex_;

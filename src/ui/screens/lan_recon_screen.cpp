@@ -150,6 +150,15 @@ bool LanReconScreen::readHostByMac(const uint8_t mac[6], LanHost& out) {
     return true;
 }
 
+bool LanReconScreen::readHostByIp(uint32_t ip_be, LanHost& out) {
+    if (!g_engine) return false;
+    LanReconEngine::HostsLock lock(g_engine.get());
+    int idx = g_engine->hosts().findByIp(ip_be);
+    if (idx < 0) return false;
+    out = g_engine->hosts().at(static_cast<size_t>(idx));
+    return true;
+}
+
 LanReconScreen::LanReconScreen()
     : footerHints_(),
       actionMenu_(),

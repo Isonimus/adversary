@@ -1,0 +1,313 @@
+/**
+ * @file test_lan_sniffer_parsers.cpp
+ * @brief Native unit tests for the per-protocol parsers (slice-0234).
+ *
+ * Two tests per protocol: a happy-path parse and a malformed/edge case.
+ */
+
+#include <unity.h>
+
+#include <cstring>
+
+#include "modules/network/lan_sniffer/lan_sniffer_parsers.h"
+
+using namespace adversary;
+
+// ============================================================================
+// DHCP
+// ============================================================================
+
+// Build a minimal DHCP packet: BOOTP header (236 B) + magic cookie + options.
+// options is a TLV byte sequence terminated with 0xFF.
+static size_t buildDhcp(uint8_t* out, const uint8_t* options, size_t olen) {
+    std::memset(out, 0, 240);
+    out[236] = 0x63; out[237] = 0x82; out[238] = 0x53; out[239] = 0x63;
+    std::memcpy(out + 240, options, olen);
+    return 240 + olen;
+}
+
+void test_dhcp_parse_hostname_and_vendor() {
+    uint8_t opts[] = {
+        53, 1, 3,                                        // DHCP REQUEST
+        12, 7, 'c','a','r','p','u','t','r',              // host name
+        60, 10, 'd','h','c','p','c','d','-','1','.','0', // vendor class
+        0xFF
+    };
+    uint8_t buf[300];
+    size_t n = buildDhcp(buf, opts, sizeof(opts));
+
+    DhcpParseResult r;
+    TEST_ASSERT_TRUE(parseDhcp(buf, n, &r));
+    TEST_ASSERT_TRUE(r.has_hostname);
+    TEST_ASSERT_EQUAL_STRING("carputr", r.host_name);
+    TEST_ASSERT_TRUE(r.has_vendor_class);
+    TEST_ASSERT_EQUAL_STRING("dhcpcd-1.0", r.vendor_class);
+    TEST_ASSERT_EQUAL_UINT8(3, r.message_type);
+}
+
+void test_dhcp_rejects_bad_cookie() {
+    uint8_t buf[260];
+    std::memset(buf, 0, sizeof(buf));
+    // Deliberately wrong cookie.
+    buf[236] = 0x00; buf[237] = 0x00; buf[238] = 0x00; buf[239] = 0x00;
+    DhcpParseResult r;
+    TEST_ASSERT_FALSE(parseDhcp(buf, sizeof(buf), &r));
+}
+
+void test_dhcp_truncated_option_stops_cleanly() {
+    uint8_t opts[] = {
+        12, 20, 'a','b','c'  // claims 20 bytes but only 3 follow
+    };
+    uint8_t buf[260];
+    size_t n = buildDhcp(buf, opts, sizeof(opts));
+    DhcpParseResult r;
+    // Should not crash; may return false since nothing was fully parsed.
+    parseDhcp(buf, n, &r);
+    TEST_ASSERT_FALSE(r.has_hostname);
+}
+
+// ============================================================================
+// DNS wire (mDNS / LLMNR)
+// ============================================================================
+
+void test_dns_wire_parses_service_type() {
+    // Minimal DNS response: 1 answer, name "_googlecast._tcp.local", PTR type,
+    // empty rdata.
+    uint8_t buf[] = {
+        0x00, 0x00, 0x84, 0x00,                 // id + flags (response, AA)
+        0x00, 0x00,                             // qd=0
+        0x00, 0x01,                             // an=1
+        0x00, 0x00, 0x00, 0x00,                 // ns + ar = 0
+        // name: _googlecast._tcp.local
+        11, '_','g','o','o','g','l','e','c','a','s','t',
+        4,  '_','t','c','p',
+        5,  'l','o','c','a','l',
+        0x00,
+        0x00, 0x0C,                             // type PTR
+        0x00, 0x01,                             // class IN
+        0x00, 0x00, 0x00, 0x78,                 // TTL
+        0x00, 0x00                              // rdlength 0
+    };
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf, sizeof(buf), &r));
+    TEST_ASSERT_TRUE(r.has_service_type);
+    TEST_ASSERT_EQUAL_STRING("_googlecast._tcp.local", r.service_type);
+}
+
+void test_dns_wire_rejects_too_short() {
+    uint8_t buf[8] = {};
+    DnsWireParseResult r;
+    TEST_ASSERT_FALSE(parseDnsWire(buf, sizeof(buf), &r));
+}
+
+void test_dns_wire_pointer_chase_bounded() {
+    // Self-referential pointer at the question section — should bail, not loop.
+    uint8_t buf[] = {
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01,  // 1 question
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xC0, 0x0C,  // pointer back to itself (offset 12)
+        0x00, 0x01, 0x00, 0x01
+    };
+    DnsWireParseResult r;
+    // Depth cap kicks in; parseDnsWire returns false but does not crash.
+    parseDnsWire(buf, sizeof(buf), &r);
+    TEST_ASSERT_FALSE(r.has_service_type);
+}
+
+// ============================================================================
+// SSDP
+// ============================================================================
+
+void test_ssdp_parses_user_agent_server_location() {
+    const char* msg =
+        "NOTIFY * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        "USER-AGENT: Linux/5.15 UPnP/1.0 MiniUPnPd/2.3\r\n"
+        "SERVER: Linux/5.15 UPnP/1.0 MiniUPnPd/2.3\r\n"
+        "LOCATION: http://192.168.1.1:5000/desc.xml\r\n"
+        "\r\n";
+    SsdpParseResult r;
+    TEST_ASSERT_TRUE(parseSsdp(reinterpret_cast<const uint8_t*>(msg),
+                               std::strlen(msg), &r));
+    TEST_ASSERT_TRUE(r.has_user_agent);
+    TEST_ASSERT_EQUAL_STRING("Linux/5.15 UPnP/1.0 MiniUPnPd/2.3", r.user_agent);
+    TEST_ASSERT_TRUE(r.has_server);
+    TEST_ASSERT_TRUE(r.has_location);
+    TEST_ASSERT_EQUAL_STRING("http://192.168.1.1:5000/desc.xml", r.location);
+}
+
+void test_ssdp_rejects_non_http_payload() {
+    uint8_t buf[] = { 'f', 'o', 'o', 'b', 'a', 'r', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    SsdpParseResult r;
+    TEST_ASSERT_FALSE(parseSsdp(buf, sizeof(buf), &r));
+}
+
+// ============================================================================
+// NBNS
+// ============================================================================
+
+void test_nbns_decodes_computer_name() {
+    // Encode "CARPUTR        " (15 chars space-padded) + <20> suffix.
+    const char raw[] = "CARPUTR        ";  // 15 chars
+    uint8_t encoded[32];
+    for (int i = 0; i < 15; ++i) {
+        uint8_t b = static_cast<uint8_t>(raw[i]);
+        encoded[i * 2]     = static_cast<uint8_t>('A' + ((b >> 4) & 0x0F));
+        encoded[i * 2 + 1] = static_cast<uint8_t>('A' + (b & 0x0F));
+    }
+    encoded[30] = 'C';  // suffix byte 0x20 high nibble = 2 → 'A' + 2 = 'C'
+    encoded[31] = 'A';  // suffix byte 0x20 low nibble = 0 → 'A' + 0 = 'A'
+
+    uint8_t buf[12 + 1 + 32 + 1 + 4];
+    std::memset(buf, 0, sizeof(buf));
+    buf[12] = 0x20;
+    std::memcpy(buf + 13, encoded, 32);
+    buf[45] = 0x00;  // root label terminator
+    // qtype + qclass follow (46..49).
+
+    NbnsParseResult r;
+    TEST_ASSERT_TRUE(parseNbns(buf, sizeof(buf), &r));
+    TEST_ASSERT_TRUE(r.has_name);
+    TEST_ASSERT_EQUAL_STRING("CARPUTR", r.netbios_name);
+    TEST_ASSERT_EQUAL_UINT8(0x20, r.suffix);
+}
+
+void test_nbns_rejects_bad_length() {
+    uint8_t buf[50];
+    std::memset(buf, 0, sizeof(buf));
+    buf[12] = 0x10;  // wrong length byte (expected 0x20)
+    NbnsParseResult r;
+    TEST_ASSERT_FALSE(parseNbns(buf, sizeof(buf), &r));
+}
+
+// Encode a 15-char padded name + suffix byte into a 32-byte NBNS first-level buffer.
+static void encodeNbns(const char* name15, uint8_t suffix, uint8_t out[32]) {
+    for (int i = 0; i < 15; ++i) {
+        uint8_t b = static_cast<uint8_t>(name15[i]);
+        out[i * 2]     = static_cast<uint8_t>('A' + ((b >> 4) & 0x0F));
+        out[i * 2 + 1] = static_cast<uint8_t>('A' + (b & 0x0F));
+    }
+    out[30] = static_cast<uint8_t>('A' + ((suffix >> 4) & 0x0F));
+    out[31] = static_cast<uint8_t>('A' + (suffix & 0x0F));
+}
+
+// Parser hygiene regression: group registrations (NB_FLAGS G bit) must set is_group
+// so the engine skips them. Crafted WORKGROUP<00> registration with a single NB RR in
+// the additional section whose RDATA starts with 0x80 (G=1).
+void test_nbns_group_flag_set_when_g_bit_is_on() {
+    uint8_t buf[12 + 1 + 32 + 1 + 4 + 2 + 2 + 2 + 4 + 2 + 6];
+    std::memset(buf, 0, sizeof(buf));
+    buf[10] = 0x00; buf[11] = 0x01;              // arcount = 1
+    buf[12] = 0x20;
+    uint8_t encoded[32];
+    encodeNbns("WORKGROUP      ", 0x00, encoded);
+    std::memcpy(buf + 13, encoded, 32);
+    buf[45] = 0x00;                              // question root
+    buf[46] = 0x00; buf[47] = 0x20;              // qtype = NB
+    buf[48] = 0x00; buf[49] = 0x01;              // qclass = IN
+    // Additional RR: 0xC0 0x0C pointer, type NB, class IN, TTL=0, rdlen=6, flags+ip.
+    size_t rpos = 50;
+    buf[rpos++] = 0xC0; buf[rpos++] = 0x0C;
+    buf[rpos++] = 0x00; buf[rpos++] = 0x20;      // type NB
+    buf[rpos++] = 0x00; buf[rpos++] = 0x01;      // class IN
+    buf[rpos++] = 0x00; buf[rpos++] = 0x00; buf[rpos++] = 0x00; buf[rpos++] = 0x00;  // TTL
+    buf[rpos++] = 0x00; buf[rpos++] = 0x06;      // rdlen 6
+    buf[rpos++] = 0x80;                          // NB_FLAGS G=1
+    buf[rpos++] = 0x00;
+    buf[rpos++] = 192; buf[rpos++] = 168; buf[rpos++] = 1; buf[rpos++] = 10;
+
+    NbnsParseResult r;
+    TEST_ASSERT_TRUE(parseNbns(buf, rpos, &r));
+    TEST_ASSERT_EQUAL_STRING("WORKGROUP", r.netbios_name);
+    TEST_ASSERT_TRUE(r.is_group);
+}
+
+// Parser hygiene regression: unique-name registration (NB_FLAGS G=0) keeps is_group=false.
+void test_nbns_group_flag_clear_when_g_bit_is_off() {
+    uint8_t buf[80];
+    std::memset(buf, 0, sizeof(buf));
+    buf[10] = 0x00; buf[11] = 0x01;
+    buf[12] = 0x20;
+    uint8_t encoded[32];
+    encodeNbns("LAPTOP01       ", 0x00, encoded);
+    std::memcpy(buf + 13, encoded, 32);
+    buf[45] = 0x00;
+    buf[46] = 0x00; buf[47] = 0x20;
+    buf[48] = 0x00; buf[49] = 0x01;
+    size_t rpos = 50;
+    buf[rpos++] = 0xC0; buf[rpos++] = 0x0C;
+    buf[rpos++] = 0x00; buf[rpos++] = 0x20;
+    buf[rpos++] = 0x00; buf[rpos++] = 0x01;
+    buf[rpos++] = 0x00; buf[rpos++] = 0x00; buf[rpos++] = 0x00; buf[rpos++] = 0x00;
+    buf[rpos++] = 0x00; buf[rpos++] = 0x06;
+    buf[rpos++] = 0x00;                          // NB_FLAGS G=0
+    buf[rpos++] = 0x00;
+    buf[rpos++] = 192; buf[rpos++] = 168; buf[rpos++] = 1; buf[rpos++] = 20;
+
+    NbnsParseResult r;
+    TEST_ASSERT_TRUE(parseNbns(buf, rpos, &r));
+    TEST_ASSERT_EQUAL_STRING("LAPTOP01", r.netbios_name);
+    TEST_ASSERT_FALSE(r.is_group);
+}
+
+// Parser hygiene regression: reverse-DNS PTR owner must not populate host_name.
+void test_dns_wire_rejects_reverse_dns_owner() {
+    uint8_t buf[] = {
+        0x00, 0x00, 0x84, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        // name: 5.1.168.192.in-addr.arpa
+        1, '5', 1, '1', 3, '1','6','8', 3, '1','9','2',
+        7, 'i','n','-','a','d','d','r', 4, 'a','r','p','a',
+        0x00,
+        0x00, 0x0C, 0x00, 0x01,                 // PTR, IN
+        0x00, 0x00, 0x00, 0x78,
+        0x00, 0x00                              // rdlen 0
+    };
+    DnsWireParseResult r;
+    // False return is fine: nothing to extract. The point is host_name must be empty.
+    parseDnsWire(buf, sizeof(buf), &r);
+    TEST_ASSERT_FALSE(r.has_host_name);
+}
+
+// Parser hygiene regression: PTR rdata carrying a service instance
+// ("bender._nfs._tcp.local") splits into instance=bender + service=_nfs._tcp.local.
+void test_dns_wire_splits_ptr_service_instance() {
+    uint8_t buf[] = {
+        0x00, 0x00, 0x84, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        // owner: _nfs._tcp.local
+        4, '_','n','f','s', 4, '_','t','c','p', 5, 'l','o','c','a','l', 0x00,
+        0x00, 0x0C, 0x00, 0x01,
+        0x00, 0x00, 0x00, 0x78,
+        0x00, 0x17,                              // rdlen = 23
+        // rdata: bender._nfs._tcp.local
+        6, 'b','e','n','d','e','r',
+        4, '_','n','f','s', 4, '_','t','c','p', 5, 'l','o','c','a','l', 0x00
+    };
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf, sizeof(buf), &r));
+    TEST_ASSERT_TRUE(r.has_host_name);
+    TEST_ASSERT_EQUAL_STRING("bender", r.host_name);
+    TEST_ASSERT_TRUE(r.has_service_type);
+    TEST_ASSERT_EQUAL_STRING("_nfs._tcp.local", r.service_type);
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_dhcp_parse_hostname_and_vendor);
+    RUN_TEST(test_dhcp_rejects_bad_cookie);
+    RUN_TEST(test_dhcp_truncated_option_stops_cleanly);
+    RUN_TEST(test_dns_wire_parses_service_type);
+    RUN_TEST(test_dns_wire_rejects_too_short);
+    RUN_TEST(test_dns_wire_pointer_chase_bounded);
+    RUN_TEST(test_dns_wire_rejects_reverse_dns_owner);
+    RUN_TEST(test_dns_wire_splits_ptr_service_instance);
+    RUN_TEST(test_ssdp_parses_user_agent_server_location);
+    RUN_TEST(test_ssdp_rejects_non_http_payload);
+    RUN_TEST(test_nbns_decodes_computer_name);
+    RUN_TEST(test_nbns_rejects_bad_length);
+    RUN_TEST(test_nbns_group_flag_set_when_g_bit_is_on);
+    RUN_TEST(test_nbns_group_flag_clear_when_g_bit_is_off);
+    return UNITY_END();
+}

@@ -1,18 +1,16 @@
 /**
  * @file lan_sniffer.h
- * @brief Promiscuous-mode WiFi sniffer scoped to ARP replies (slice-0186).
+ * @brief Promiscuous-mode WiFi sniffer with static dispatch (slice-0186, slice-0234).
  *
- * Owns a WiFi promiscuous rx callback that runs in the driver's task context,
- * filters 802.11 Data frames for the LLC/SNAP + ARP ethertype signature,
- * drops anything that is not an ARP reply, and pushes the parsed
- * (sender_mac, sender_ip) pair into a lock-free SPSC ring that the LAN recon
- * worker drains. Replaces the slice-0178 lwIP etharp_find_addr stopgap and
- * supersedes the slice-0185 L2TAP attempt that failed on upstream-ESP-IDF
- * WiFi RX glue (see ADR-0176 amendment and the reflog of f4c1fb5).
+ * Owns a WiFi promiscuous rx callback that runs in the driver's task context.
+ * The callback classifies each 802.11 Data frame by ethertype and UDP destination
+ * port against a constexpr dispatch table, copies the raw L4 payload into a
+ * tagged LanSniffEntry, and pushes it onto a lock-free SPSC ring. The LAN recon
+ * worker drains the ring and runs protocol-specific parsers off the ISR path.
  *
- * Scope-boundary: ARP-only. The ring entry shape and the dispatch would
- * generalise to DHCP/mDNS/SSDP/NBNS, deferred per LEDGER until a second
- * consumer lands (rule of three).
+ * Dispatched kinds (slice-0234): ARP replies, DHCP (UDP 67/68), NBNS (UDP 137),
+ * SSDP (UDP 1900), mDNS (UDP 5353), LLMNR (UDP 5355). ADR-0233 records the
+ * design decisions (static table, single ring, parsers in worker).
  */
 
 #pragma once
@@ -27,22 +25,55 @@
 
 namespace adversary {
 
-/// One parsed ARP reply, as pushed from the rx callback onto the worker ring.
-/// Compiler inserts 2 bytes of padding after `reply_mac` to align `reply_ip_be`
-/// on a 4-byte boundary; total size is 12 bytes, 64 entries fit in 768 B static.
+/// Protocol class of a sniffed frame. One ring entry per captured frame carries
+/// one of these tags (slice-0234, ADR-0233).
+enum class LanSniffKind : uint8_t {
+    kArp,
+    kDhcp,     ///< UDP 67 or 68
+    kNbns,     ///< UDP 137
+    kSsdp,     ///< UDP 1900
+    kMdns,     ///< UDP 5353
+    kLlmnr,    ///< UDP 5355
+};
+
+/// Payload byte-ceiling per ring entry. Covers the 95th-percentile size of the
+/// widest dispatched protocol (SSDP NOTIFY, mDNS announces). Larger frames are
+/// truncated to this boundary; the identifying headers for every dispatched
+/// protocol live in the first ~100 bytes, so truncation loses metadata but keeps
+/// the headline field (hostname / service type / USER-AGENT). ADR-0233.
+inline constexpr size_t kLanSniffMaxPayload = 512;
+
+/// One sniffed frame ready for the worker. The rx callback writes this; the
+/// worker reads it. Size: 14 B header + 2 B pad + 512 B payload = 528 B.
+struct LanSniffEntry {
+    LanSniffKind kind;
+    uint8_t      sender_mac[6];  ///< L2 source MAC
+    uint16_t     payload_len;    ///< Valid bytes in payload[]; <= kLanSniffMaxPayload
+    uint32_t     sender_ip_be;   ///< ARP SPA (kArp) or UDP src IP (kDhcp...); 0 if unavailable
+    uint8_t      payload[kLanSniffMaxPayload];
+};
+static_assert(sizeof(LanSniffEntry) == 528, "LanSniffEntry must stay 528 bytes for the .bss math");
+
+/// ARP-only view of a LanSniffEntry, for callers that want the original
+/// 2-field shape. Populated from a kArp entry via the extractArp() free function.
+/// Kept as a convenience + legacy native-test hook, not a separate ring type.
 struct LanSniffArpEntry {
-    uint8_t  reply_mac[6];   ///< ARP SHA: the MAC of the host that replied
-    uint32_t reply_ip_be;    ///< ARP SPA, network byte order (matches parseArpReply)
+    uint8_t  reply_mac[6];
+    uint32_t reply_ip_be;
 };
 static_assert(sizeof(LanSniffArpEntry) == 12, "LanSniffArpEntry must stay 12 bytes");
 
+/// Extract the ARP-specific fields from a kArp entry. Returns false if the
+/// entry's kind is not kArp.
+bool extractArp(const LanSniffEntry& in, LanSniffArpEntry* out);
+
 class LanSniffer {
 public:
-    /// SPSC ring capacity. 64 entries × 12 bytes = 768 B static. Rationale in
-    /// slice-0186 "Ring buffer sizing": peak sweep backlog measured ~260 ARP
-    /// frames/sec, worker drains in batches of 64 per iteration, so steady-state
-    /// occupancy stays well under capacity.
-    static constexpr size_t kCapacity = 64;
+    /// SPSC ring capacity. 32 entries × 528 B = 16,896 B static (~16.5 KB). ADR-0233
+    /// heap analysis: fits comfortably under the ~43 KB post-WiFi-init contiguous
+    /// ceiling (CLAUDE.md §Memory). Was 64 in slice-0186's ARP-only ring (768 B);
+    /// the 5x per-entry growth made the depth choice load-bearing.
+    static constexpr size_t kCapacity = 32;
 
     LanSniffer();
     ~LanSniffer();
@@ -60,8 +91,16 @@ public:
     /// Safe to call when not started.
     void stop();
 
-    /// Pop one ARP reply from the ring. Returns false if empty.
-    bool pop(LanSniffArpEntry* out);
+    /// Pop one sniffed frame from the ring. Returns false if empty. The caller
+    /// switches on `out->kind` to pick the right parser.
+    bool pop(LanSniffEntry* out);
+
+    /// ARP-only convenience: pops the next entry and, if it is kArp, extracts
+    /// the (mac, ip) pair. Returns false if the ring is empty OR the next entry
+    /// is not kArp (in which case the entry is NOT consumed). Kept for
+    /// back-compat with the slice-0186 ARP-only API and the existing native
+    /// tests; new code should prefer the kind-aware pop().
+    bool popArp(LanSniffArpEntry* out);
 
     /// Diagnostic: number of frames the rx callback had to drop because the
     /// ring was full at the time. Reset on start(). Logged by the engine at
@@ -83,6 +122,8 @@ public:
     /// the rx callback had fired. Lets tests exercise ring semantics without
     /// a WiFi driver.
 #ifndef ESP32
+    bool testPush(const LanSniffEntry& e);
+    /// Legacy ARP-only shim: convenience for the slice-0186 tests.
     bool testPush(const LanSniffArpEntry& e);
 #endif
 
@@ -99,9 +140,9 @@ private:
 
     /// Enqueue from the rx callback. Lock-free SPSC: producer-only writes
     /// head_, consumer-only writes tail_. Full → drop + bump counter.
-    void push(const LanSniffArpEntry& e);
+    void push(const LanSniffEntry& e);
 
-    LanSniffArpEntry      ring_[kCapacity]{};
+    LanSniffEntry         ring_[kCapacity]{};
     std::atomic<uint32_t> head_{0};       ///< producer index (rx cb)
     std::atomic<uint32_t> tail_{0};       ///< consumer index (worker)
     std::atomic<uint32_t> dropped_{0};

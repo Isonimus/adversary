@@ -173,6 +173,25 @@ public:
     }
 
     /**
+     * Backfill the MAC on an IP-seeded row (slice-0234): a row created from a
+     * bridged DHCP/mDNS/SSDP/NBNS frame carries the IP but a zeroed MAC, because
+     * the 802.11 addr2 TX MAC was the gateway bridge, not the host. When ARP
+     * later learns the real MAC for that IP, write it onto the existing row to
+     * avoid duplicating. Returns the row index on success, -1 when no IP-seeded
+     * row with a zeroed MAC was found for this IP.
+     */
+    int backfillMacByIp(const uint8_t mac[6], uint32_t ip_be, uint32_t now_ms) {
+        int idx = findByIp(ip_be);
+        if (idx < 0) return -1;
+        LanHost& h = hosts_[idx];
+        bool zero_mac = (h.mac[0] | h.mac[1] | h.mac[2] | h.mac[3] | h.mac[4] | h.mac[5]) == 0;
+        if (!zero_mac) return -1;
+        memcpy(h.mac, mac, 6);
+        h.last_seen_ms = now_ms;
+        return idx;
+    }
+
+    /**
      * Merge a probe result into an existing host. OR the port bit into the mask;
      * last-writer-wins on the banner (the field is small, so the latest probe's
      * snippet is fine). No-op if the index is out of range.

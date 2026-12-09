@@ -87,10 +87,21 @@ void LanHostDetailsScreen::show() {
     updatedSub_ = EventBus::getInstance().subscribe(
         EventType::LAN_HOST_UPDATED,
         [this](const EventData& evt) {
-            if (memcmp(evt.payload.lanHost.mac, host_.mac, 6) != 0) return;
-            // Re-read the authoritative LanHost from the engine under its lock;
-            // the event payload itself only carries a subset of fields.
-            LanReconScreen::readHostByMac(host_.mac, host_);
+            // slice-0234 amendment (adversarial-pass finding #2): if our snapshot's
+            // MAC is zero (IP-seeded row from bridged passive traffic), the mac
+            // comparison would match every other zero-MAC row and never match the
+            // row after ARP backfills the real MAC on the engine side. Key by IP
+            // in that case, and refresh the snapshot through readHostByIp so our
+            // host_.mac picks up the backfilled value on the next update.
+            bool my_mac_zero = (host_.mac[0] | host_.mac[1] | host_.mac[2]
+                              | host_.mac[3] | host_.mac[4] | host_.mac[5]) == 0;
+            if (my_mac_zero) {
+                if (evt.payload.lanHost.ip != host_.ip) return;
+                LanReconScreen::readHostByIp(host_.ip, host_);
+            } else {
+                if (memcmp(evt.payload.lanHost.mac, host_.mac, 6) != 0) return;
+                LanReconScreen::readHostByMac(host_.mac, host_);
+            }
             buildLines();
             scrollModel_.setItemCount(lineCount_);
             needsRedraw_ = true;
