@@ -66,6 +66,14 @@ enum LanHostFlag : uint8_t {
     /// scan / new SSID) resets it. Dedicated flag so LAN_HOST_FLAG_SELF keeps its
     /// original "this is our own station" semantics without overload.
     LAN_HOST_FLAG_HIDDEN      = 1u << 3,
+    /// slice-0237: tombstone. Set by `mergeRow` on the src slot after folding its
+    /// state into dst. The table does not compact on delete because stable slot
+    /// indices are a load-bearing invariant for in-flight probes that captured a
+    /// `host_index` at dispatch time; a compaction between dispatch and completion
+    /// would land the result on the wrong host. `findByMac` / `findByIp` / UI
+    /// iteration all skip tombstoned rows. `clear()` resets the whole table, so
+    /// this bit is naturally wiped at the start of every scan session.
+    LAN_HOST_FLAG_DELETED     = 1u << 4,
 };
 
 /**
@@ -120,10 +128,13 @@ public:
     void clear() { count_ = 0; memset(hosts_, 0, sizeof(hosts_)); }
 
     /**
-     * Find host index by MAC. Returns -1 if absent.
+     * Find host index by MAC. Returns -1 if absent. Tombstoned rows (slice-0237)
+     * are skipped: their MAC still matches but they have been collapsed into
+     * another row already.
      */
     int findByMac(const uint8_t mac[6]) const {
         for (size_t i = 0; i < count_; ++i) {
+            if (hosts_[i].flags & static_cast<uint8_t>(LAN_HOST_FLAG_DELETED)) continue;
             if (memcmp(hosts_[i].mac, mac, 6) == 0) return static_cast<int>(i);
         }
         return -1;
@@ -132,9 +143,11 @@ public:
     /**
      * Find host index by IP (network byte order). Returns -1 if absent.
      * Used by slice-0186's retry pass to skip targets already resolved.
+     * Tombstoned rows (slice-0237) are skipped.
      */
     int findByIp(uint32_t ip_be) const {
         for (size_t i = 0; i < count_; ++i) {
+            if (hosts_[i].flags & static_cast<uint8_t>(LAN_HOST_FLAG_DELETED)) continue;
             if (hosts_[i].ip == ip_be) return static_cast<int>(i);
         }
         return -1;
@@ -146,15 +159,39 @@ public:
      * last_seen_ms and ip are always refreshed. Returns index=-1 if the table
      * is full and the MAC is not already present.
      */
-    struct UpsertResult { int index; bool inserted; };
+    /// slice-0237: `absorbed` distinguishes the "zero-MAC IP-seed row just learned
+    /// its MAC" case from a plain same-MAC refresh. Callers that want to emit
+    /// UPDATED on the former (but no event on the latter) read this flag.
+    struct UpsertResult { int index; bool inserted; bool absorbed; };
     UpsertResult upsertArp(const uint8_t mac[6], uint32_t ip, uint32_t now_ms) {
         int existing = findByMac(mac);
         if (existing >= 0) {
             hosts_[existing].ip = ip;
             hosts_[existing].last_seen_ms = now_ms;
-            return { existing, false };
+            return { existing, false, false };
         }
-        if (full()) return { -1, false };
+        // slice-0237 dedup: when no row holds this MAC but an IP-seeded row with a
+        // zeroed MAC exists at the same IP, absorb it in place instead of inserting
+        // a duplicate. Mirrors the semantics of `backfillMacByIp` for the opposite
+        // arrival order: CHADDR-bind (slice-0236) arrives after the IP-seed path
+        // (slice-0234) has already created the zero-MAC row. Guard against the
+        // caller passing a zero MAC itself, otherwise the IP-seed path would
+        // "absorb" its own row on re-ingest.
+        bool caller_zero_mac = (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]) == 0;
+        if (!caller_zero_mac && ip != 0) {
+            int ip_row = findByIp(ip);
+            if (ip_row >= 0) {
+                LanHost& h = hosts_[ip_row];
+                bool row_mac_zero = (h.mac[0] | h.mac[1] | h.mac[2]
+                                   | h.mac[3] | h.mac[4] | h.mac[5]) == 0;
+                if (row_mac_zero) {
+                    memcpy(h.mac, mac, 6);
+                    h.last_seen_ms = now_ms;
+                    return { ip_row, false, true };
+                }
+            }
+        }
+        if (full()) return { -1, false, false };
         LanHost& h = hosts_[count_];
         memcpy(h.mac, mac, 6);
         h.ip = ip;
@@ -169,7 +206,7 @@ public:
         h.vendor_tag[0] = '\0';
         int idx = static_cast<int>(count_);
         ++count_;
-        return { idx, true };
+        return { idx, true, false };
     }
 
     /**
@@ -181,14 +218,87 @@ public:
      * row with a zeroed MAC was found for this IP.
      */
     int backfillMacByIp(const uint8_t mac[6], uint32_t ip_be, uint32_t now_ms) {
-        int idx = findByIp(ip_be);
-        if (idx < 0) return -1;
-        LanHost& h = hosts_[idx];
-        bool zero_mac = (h.mac[0] | h.mac[1] | h.mac[2] | h.mac[3] | h.mac[4] | h.mac[5]) == 0;
-        if (!zero_mac) return -1;
-        memcpy(h.mac, mac, 6);
-        h.last_seen_ms = now_ms;
-        return idx;
+        // Find the zero-MAC IP-seed row for this IP specifically (plain
+        // findByIp would also match a MAC-bound row at the same IP, missing
+        // the seed row sitting at a higher index).
+        int seed_idx = -1;
+        for (size_t i = 0; i < count_; ++i) {
+            if (hosts_[i].flags & static_cast<uint8_t>(LAN_HOST_FLAG_DELETED)) continue;
+            if (hosts_[i].ip != ip_be) continue;
+            const LanHost& h = hosts_[i];
+            bool zero_mac = (h.mac[0] | h.mac[1] | h.mac[2]
+                           | h.mac[3] | h.mac[4] | h.mac[5]) == 0;
+            if (zero_mac) { seed_idx = static_cast<int>(i); break; }
+        }
+        int mac_idx = findByMac(mac);
+        // slice-0237 dedup: when a MAC-bound row and a zero-MAC IP-seed row
+        // both exist for this host (the two codepaths produced rows in either
+        // order), collapse them via `mergeRow`.
+        if (seed_idx >= 0 && mac_idx >= 0 && seed_idx != mac_idx) {
+            mergeRow(mac_idx, seed_idx);  // dst = MAC-bound row keeps its real MAC
+            hosts_[mac_idx].last_seen_ms = now_ms;
+            return mac_idx;
+        }
+        if (seed_idx < 0) return -1;
+        memcpy(hosts_[seed_idx].mac, mac, 6);
+        hosts_[seed_idx].last_seen_ms = now_ms;
+        return seed_idx;
+    }
+
+    /**
+     * slice-0237 dedup seam: fold `src` into `dst`, then tombstone `src`.
+     * Caller holds HostsLock. Returns true on success; false if either index is
+     * out of range, already tombstoned, or dst == src.
+     *
+     * Field precedence (dst wins unless noted):
+     *   - ip, mac, vendor_tag, banner, name: dst keeps its non-empty value; empty
+     *     dst fields are filled from src.
+     *   - ports_mask: ORed.
+     *   - first_seen_ms: min (treating 0 as unseen).
+     *   - last_seen_ms, last_probed_ms: max.
+     *   - flags: ORed (so sticky-hidden on either side survives); DELETED is
+     *     cleared on dst and set on src.
+     *   - probing: either side probing keeps dst probing.
+     */
+    bool mergeRow(int dst_idx, int src_idx) {
+        if (dst_idx < 0 || src_idx < 0) return false;
+        if (static_cast<size_t>(dst_idx) >= count_) return false;
+        if (static_cast<size_t>(src_idx) >= count_) return false;
+        if (dst_idx == src_idx) return false;
+        LanHost& dst = hosts_[dst_idx];
+        LanHost& src = hosts_[src_idx];
+        if ((dst.flags | src.flags) & static_cast<uint8_t>(LAN_HOST_FLAG_DELETED)) return false;
+
+        if (dst.ip == 0 && src.ip != 0) dst.ip = src.ip;
+        bool dst_mac_zero = (dst.mac[0] | dst.mac[1] | dst.mac[2]
+                           | dst.mac[3] | dst.mac[4] | dst.mac[5]) == 0;
+        if (dst_mac_zero) memcpy(dst.mac, src.mac, 6);
+        if (dst.vendor_tag[0] == '\0' && src.vendor_tag[0] != '\0') {
+            strncpy(dst.vendor_tag, src.vendor_tag, sizeof(dst.vendor_tag) - 1);
+            dst.vendor_tag[sizeof(dst.vendor_tag) - 1] = '\0';
+        }
+        if (dst.banner[0] == '\0' && src.banner[0] != '\0') {
+            strncpy(dst.banner, src.banner, sizeof(dst.banner) - 1);
+            dst.banner[sizeof(dst.banner) - 1] = '\0';
+        }
+        if (dst.name[0] == '\0' && src.name[0] != '\0') {
+            strncpy(dst.name, src.name, sizeof(dst.name) - 1);
+            dst.name[sizeof(dst.name) - 1] = '\0';
+        }
+        dst.ports_mask |= src.ports_mask;
+        if (src.first_seen_ms != 0 &&
+            (dst.first_seen_ms == 0 || src.first_seen_ms < dst.first_seen_ms)) {
+            dst.first_seen_ms = src.first_seen_ms;
+        }
+        if (src.last_seen_ms   > dst.last_seen_ms)   dst.last_seen_ms   = src.last_seen_ms;
+        if (src.last_probed_ms > dst.last_probed_ms) dst.last_probed_ms = src.last_probed_ms;
+        dst.flags = static_cast<uint8_t>(
+            (dst.flags | src.flags) & ~static_cast<uint8_t>(LAN_HOST_FLAG_DELETED));
+        if (src.probing) dst.probing = 1;
+
+        src.flags |= static_cast<uint8_t>(LAN_HOST_FLAG_DELETED);
+        src.probing = 0;
+        return true;
     }
 
     /**
@@ -198,6 +308,10 @@ public:
      */
     void mergeProbe(int index, LanProbedPort port, const char* banner, uint32_t now_ms) {
         if (index < 0 || static_cast<size_t>(index) >= count_) return;
+        // slice-0237: a probe dispatched before a merge may complete afterwards with
+        // the index pointing at a tombstoned slot. Discard the result rather than
+        // painting the deleted row (its state has already been folded into dst).
+        if (hosts_[index].flags & static_cast<uint8_t>(LAN_HOST_FLAG_DELETED)) return;
         LanHost& h = hosts_[index];
         h.ports_mask |= (1u << static_cast<uint32_t>(port));
         h.last_seen_ms = now_ms;

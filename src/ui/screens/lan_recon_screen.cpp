@@ -181,6 +181,9 @@ void LanReconScreen::rebuildVisible() {
     const auto& hosts = g_engine->hosts();
     for (size_t i = 0; i < hosts.size(); ++i) {
         if (hosts.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_HIDDEN)) continue;
+        // slice-0237: tombstoned rows (collapsed into another slot by `mergeRow`)
+        // keep their index for in-flight probes but drop out of the visible list.
+        if (hosts.hasFlag(static_cast<int>(i), LAN_HOST_FLAG_DELETED)) continue;
         visibleIndex_[visibleCount_++] = static_cast<int>(i);
     }
 }

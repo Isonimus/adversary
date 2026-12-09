@@ -337,18 +337,19 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
     if (memcmp(reply.reply_mac, self_mac_, 6) == 0) return;
     if (reply.reply_ip_be == self_ip_) return;
 
-    bool inserted  = false;
-    int  res_index = -1;
+    bool inserted   = false;
+    bool backfilled = false;  // slice-0237: row existed (IP-seed or MAC-bound), now dedup'd
+    int  res_index  = -1;
     {
         HostsLock lock(this);
         // Backfill path: an IP-seeded row (from a bridged DHCP/mDNS/SSDP/NBNS frame)
-        // exists with a zeroed MAC. When ARP learns the real MAC for that IP, write
-        // it onto the existing row instead of creating a duplicate. Treated as a
-        // first-insert for OUI tagging and event emission: the row is new-to-ARP.
+        // exists with a zeroed MAC, or (slice-0237) a MAC-bound row and an IP-seed
+        // row for the same host both exist and get merged. Either way, the host
+        // was already DISCOVERED by its earlier codepath; emit UPDATED here.
         int backfill = hosts_.backfillMacByIp(reply.reply_mac, reply.reply_ip_be, millis());
         if (backfill >= 0) {
-            res_index = backfill;
-            inserted  = true;
+            res_index  = backfill;
+            backfilled = true;
         } else {
             auto res = hosts_.upsertArp(reply.reply_mac, reply.reply_ip_be, millis());
             res_index = res.index;
@@ -366,17 +367,21 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
         if (res_index >= 0 && gateway_ip_ != 0 && reply.reply_ip_be == gateway_ip_) {
             hosts_.setFlag(res_index, LAN_HOST_FLAG_GATEWAY, true);
         }
-        // slice-0184: OUI vendor tag on first-insert only. ~30-entry bsearch, cheap under
-        // the hosts lock. Miss leaves the vendor field empty; the UI omits that line.
-        if (inserted && res_index >= 0) {
+        // slice-0184: OUI vendor tag on first-insert. slice-0237 extends to the
+        // backfill path: a row that just learned its real MAC also wants OUI if
+        // it is still empty. Miss leaves the vendor field empty; the UI omits
+        // that line.
+        if (res_index >= 0 && (inserted || backfilled) &&
+            hosts_.at(static_cast<size_t>(res_index)).vendor_tag[0] == '\0') {
             char vendor[12];
             if (lookupOui(reply.reply_mac, vendor, sizeof(vendor))) {
                 hosts_.setVendor(res_index, vendor);
             }
         }
     }
-    if (inserted) {
-        EventData ev(EventType::LAN_HOST_DISCOVERED);
+    if (inserted || backfilled) {
+        EventData ev(inserted ? EventType::LAN_HOST_DISCOVERED
+                              : EventType::LAN_HOST_UPDATED);
         strncpy(ev.payload.lanHost.ssid, ssid_, sizeof(ev.payload.lanHost.ssid) - 1);
         ev.payload.lanHost.ssid[sizeof(ev.payload.lanHost.ssid) - 1] = '\0';
         memcpy(ev.payload.lanHost.mac, reply.reply_mac, 6);
@@ -384,7 +389,7 @@ void LanReconEngine::ingestArpReply(const LanSniffArpEntry& reply) {
         ev.payload.lanHost.ports_mask = 0;
         ev.payload.lanHost.banner[0]  = '\0';
         if (!EventBus::getInstance().queue(ev)) {
-            LOG_W("LANENG", "event queue full, dropped LAN_HOST_DISCOVERED");
+            LOG_W("LANENG", "event queue full, dropped LAN_HOST event");
         }
     }
 }
@@ -618,7 +623,8 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
     // client (MAC, IP) directly; the on-air sender fields belong to the DHCP
     // server, not the client. No zero-MAC seed, no ARP RTT.
     int index;
-    bool inserted = false;
+    bool inserted   = false;
+    bool backfilled = false;  // slice-0237: row existed under a different path, now dedup'd
     uint8_t row_mac[6] = {0};
     uint32_t event_ip_be = entry.sender_ip_be;
     {
@@ -626,15 +632,20 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
         if (have_chaddr_bind) {
             int backfill = hosts_.backfillMacByIp(chaddr_bind, yiaddr_bind_be, millis());
             if (backfill >= 0) {
-                index = backfill;
-                inserted = true;  // first-insert semantics: the row just learned its MAC
+                index      = backfill;
+                backfilled = true;
             } else {
                 auto res = hosts_.upsertArp(chaddr_bind, yiaddr_bind_be, millis());
-                index = res.index;
-                inserted = res.inserted;
+                index      = res.index;
+                inserted   = res.inserted;
+                // slice-0237 dedup: `absorbed` means an existing zero-MAC IP-seed
+                // row at this IP just learned its MAC. Emit UPDATED (DISCOVERED
+                // already fired for this host on the IP-seed path).
+                backfilled = res.absorbed;
             }
             event_ip_be = yiaddr_bind_be;
-            if (inserted && index >= 0) {
+            if (index >= 0 && (inserted || backfilled) &&
+                hosts_.at(static_cast<size_t>(index)).vendor_tag[0] == '\0') {
                 char vendor[12];
                 if (lookupOui(chaddr_bind, vendor, sizeof(vendor))) {
                     hosts_.setVendor(index, vendor);
@@ -689,8 +700,9 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
         memcpy(row_mac, h.mac, 6);
     }
 
-    if (inserted) {
-        EventData ev(EventType::LAN_HOST_DISCOVERED);
+    if (inserted || backfilled) {
+        EventData ev(inserted ? EventType::LAN_HOST_DISCOVERED
+                              : EventType::LAN_HOST_UPDATED);
         strncpy(ev.payload.lanHost.ssid, ssid_, sizeof(ev.payload.lanHost.ssid) - 1);
         ev.payload.lanHost.ssid[sizeof(ev.payload.lanHost.ssid) - 1] = '\0';
         memcpy(ev.payload.lanHost.mac, row_mac, 6);
@@ -698,7 +710,7 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
         ev.payload.lanHost.ports_mask = 0;
         ev.payload.lanHost.banner[0]  = '\0';
         if (!EventBus::getInstance().queue(ev)) {
-            LOG_W("LANENG", "event queue full, dropped LAN_HOST_DISCOVERED (dispatched)");
+            LOG_W("LANENG", "event queue full, dropped LAN_HOST event (dispatched)");
         }
     }
 }
