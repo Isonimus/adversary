@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "modules/network/lan_sniffer/lan_sniffer_parsers.h"
+#include "modules/network/lan_recon/lan_host.h"
 
 using namespace adversary;
 
@@ -450,6 +451,132 @@ void test_txt_truncates_long_values_without_oob() {
     for (size_t i = 0; i < 31; ++i) TEST_ASSERT_EQUAL_CHAR('X', r.txt_friendly[i]);
 }
 
+// ============================================================================
+// slice-0240: mDNS SRV (rtype 33) port harvest → ports_mask bits
+// ============================================================================
+
+namespace {
+
+// Build a minimal mDNS response: one SRV RR with rdata {prio, weight, port, target}.
+// `target_labels` may be empty, meaning target = root (just the terminating 0 byte).
+void buildMdnsWithSrv(std::vector<uint8_t>& buf, uint16_t port, uint16_t rdlen_override = 0) {
+    buf = {0x00, 0x00, 0x84, 0x00,
+           0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
+    // Owner name: `inst._foo._tcp.local`
+    static const char* labels[] = {"inst", "_foo", "_tcp", "local"};
+    for (const char* lab : labels) {
+        size_t n = std::strlen(lab);
+        buf.push_back(static_cast<uint8_t>(n));
+        for (size_t i = 0; i < n; ++i) buf.push_back(static_cast<uint8_t>(lab[i]));
+    }
+    buf.push_back(0);
+    // rtype SRV (33), class IN.
+    buf.push_back(0x00); buf.push_back(0x21);
+    buf.push_back(0x00); buf.push_back(0x01);
+    // TTL.
+    buf.push_back(0x00); buf.push_back(0x00); buf.push_back(0x00); buf.push_back(0x78);
+    // rdata: {prio(2)=0, weight(2)=0, port(2), target(1 byte: root)}.
+    std::vector<uint8_t> rdata = {
+        0x00, 0x00,
+        0x00, 0x00,
+        static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port & 0xff),
+        0x00  // target = root label
+    };
+    uint16_t rdlen = rdlen_override != 0 ? rdlen_override
+                                          : static_cast<uint16_t>(rdata.size());
+    buf.push_back(static_cast<uint8_t>(rdlen >> 8));
+    buf.push_back(static_cast<uint8_t>(rdlen & 0xff));
+    buf.insert(buf.end(), rdata.begin(), rdata.end());
+}
+
+} // namespace
+
+void test_srv_record_sets_port_bit_for_known_port() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithSrv(buf, 5900);  // VNC
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    TEST_ASSERT_NOT_EQUAL(0u, r.srv_ports_mask & (1u << LAN_PORT_VNC));
+}
+
+void test_srv_multiple_records_or_bits() {
+    // Two SRV answers in one response, ports 22 and 445.
+    std::vector<uint8_t> buf = {0x00, 0x00, 0x84, 0x00,
+                                 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00};
+    auto appendSrv = [&](uint16_t port) {
+        static const char* labels[] = {"inst", "_foo", "_tcp", "local"};
+        for (const char* lab : labels) {
+            size_t n = std::strlen(lab);
+            buf.push_back(static_cast<uint8_t>(n));
+            for (size_t i = 0; i < n; ++i) buf.push_back(static_cast<uint8_t>(lab[i]));
+        }
+        buf.push_back(0);
+        buf.push_back(0x00); buf.push_back(0x21);
+        buf.push_back(0x00); buf.push_back(0x01);
+        buf.push_back(0x00); buf.push_back(0x00); buf.push_back(0x00); buf.push_back(0x78);
+        buf.push_back(0x00); buf.push_back(0x07);  // rdlen = 7
+        buf.push_back(0x00); buf.push_back(0x00);
+        buf.push_back(0x00); buf.push_back(0x00);
+        buf.push_back(static_cast<uint8_t>(port >> 8));
+        buf.push_back(static_cast<uint8_t>(port & 0xff));
+        buf.push_back(0x00);
+    };
+    appendSrv(22);
+    appendSrv(445);
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf.data(), buf.size(), &r));
+    uint32_t expected = (1u << LAN_PORT_SSH) | (1u << LAN_PORT_SMB);
+    TEST_ASSERT_EQUAL_UINT32(expected, r.srv_ports_mask);
+}
+
+void test_srv_unknown_port_sets_no_bit() {
+    std::vector<uint8_t> buf;
+    buildMdnsWithSrv(buf, 8009);  // Google Cast, deliberately unmapped
+    DnsWireParseResult r;
+    parseDnsWire(buf.data(), buf.size(), &r);
+    TEST_ASSERT_EQUAL_UINT32(0, r.srv_ports_mask);
+}
+
+void test_srv_truncated_rdata_does_not_crash() {
+    std::vector<uint8_t> buf;
+    // Force rdlen = 3 (below the 6-byte port offset). walk_rrs will see
+    // rdlen=3 but the SRV branch gates on rdlen >= 6 so the port read is
+    // skipped. parseDnsWire still returns true iff something else fires;
+    // the invariant here is "no crash + no bit".
+    buildMdnsWithSrv(buf, 5900, /*rdlen_override=*/3);
+    DnsWireParseResult r;
+    parseDnsWire(buf.data(), buf.size(), &r);
+    TEST_ASSERT_EQUAL_UINT32(0, r.srv_ports_mask);
+}
+
+void test_srv_port_to_bit_lookup() {
+    LanProbedPort out;
+    TEST_ASSERT_TRUE(srvPortToBit(22,    &out));  TEST_ASSERT_EQUAL_INT(LAN_PORT_SSH,          out);
+    TEST_ASSERT_TRUE(srvPortToBit(445,   &out));  TEST_ASSERT_EQUAL_INT(LAN_PORT_SMB,          out);
+    TEST_ASSERT_TRUE(srvPortToBit(9100,  &out));  TEST_ASSERT_EQUAL_INT(LAN_PORT_PRINTER_RAW,  out);
+    TEST_ASSERT_TRUE(srvPortToBit(62078, &out));  TEST_ASSERT_EQUAL_INT(LAN_PORT_LOCKDOWN,     out);
+    TEST_ASSERT_FALSE(srvPortToBit(8009, &out));  // unmapped
+    TEST_ASSERT_FALSE(srvPortToBit(0,    &out));
+}
+
+// ============================================================================
+// slice-0240: NBNS suffix role-tag helper
+// ============================================================================
+
+void test_nbns_suffix_tag_unique_workstation() {
+    TEST_ASSERT_EQUAL_STRING("WS", nbnsSuffixTag(0x00));
+}
+void test_nbns_suffix_tag_server() {
+    TEST_ASSERT_EQUAL_STRING("SRV", nbnsSuffixTag(0x20));
+}
+void test_nbns_suffix_tag_messenger_user() {
+    TEST_ASSERT_EQUAL_STRING("USR", nbnsSuffixTag(0x03));
+}
+void test_nbns_suffix_tag_unknown_suffix() {
+    TEST_ASSERT_EQUAL_STRING("", nbnsSuffixTag(0x42));
+    TEST_ASSERT_EQUAL_STRING("", nbnsSuffixTag(0x1B));  // domain master: group-only
+}
+
 void test_txt_handles_zero_length_substring() {
     std::vector<uint8_t> buf;
     buildMdnsWithTxt(buf, {std::vector<uint8_t>{}, kv("md=Foo")});
@@ -484,5 +611,15 @@ int main() {
     RUN_TEST(test_txt_ignores_unknown_keys);
     RUN_TEST(test_txt_truncates_long_values_without_oob);
     RUN_TEST(test_txt_handles_zero_length_substring);
+    // slice-0240: SRV port harvest + NBNS suffix role tag
+    RUN_TEST(test_srv_record_sets_port_bit_for_known_port);
+    RUN_TEST(test_srv_multiple_records_or_bits);
+    RUN_TEST(test_srv_unknown_port_sets_no_bit);
+    RUN_TEST(test_srv_truncated_rdata_does_not_crash);
+    RUN_TEST(test_srv_port_to_bit_lookup);
+    RUN_TEST(test_nbns_suffix_tag_unique_workstation);
+    RUN_TEST(test_nbns_suffix_tag_server);
+    RUN_TEST(test_nbns_suffix_tag_messenger_user);
+    RUN_TEST(test_nbns_suffix_tag_unknown_suffix);
     return UNITY_END();
 }

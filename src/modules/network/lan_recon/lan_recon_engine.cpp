@@ -461,6 +461,9 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
     // task on core 1 from stalling on a deep mDNS pointer chase.
     bool have_name     = false;
     bool have_banner   = false;
+    // slice-0240: SRV-inferred port bits to OR into the host's `ports_mask`
+    // at commit. Populated only by the mDNS/LLMNR branch; zero otherwise.
+    uint32_t parsed_srv_ports_mask = 0;
     // slice-0239: TXT `md`/`model` is more authoritative than the
     // service-type placeholder that currently lands in banner from mDNS PTR,
     // so when it fires we allow it to overwrite a banner that is currently a
@@ -592,6 +595,9 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                     have_banner = true;
                     force_banner_overwrite_when_service_type = true;
                 }
+                // slice-0240: SRV-inferred port bits ride along; commit ORs
+                // them into the row's ports_mask.
+                parsed_srv_ports_mask = r.srv_ports_mask;
             }
             break;
         }
@@ -624,6 +630,23 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                     strncpy(parsed_name, r.netbios_name, sizeof(parsed_name) - 1);
                     parsed_name[sizeof(parsed_name) - 1] = '\0';
                     have_name = true;
+                    // slice-0240: append " [TAG]" (role) when there is room
+                    // inside the destination LanHost::name cap. Drop the tag
+                    // silently rather than truncate the base name if not.
+                    const char* tag = nbnsSuffixTag(r.suffix);
+                    if (tag[0] != '\0') {
+                        constexpr size_t kNameDstCap = sizeof(LanHost{}.name);
+                        size_t have = std::strlen(parsed_name);
+                        size_t need = 2 + std::strlen(tag) + 1;  // " [" + tag + "]"
+                        if (have + need < kNameDstCap &&
+                            have + need < sizeof(parsed_name)) {
+                            parsed_name[have++] = ' ';
+                            parsed_name[have++] = '[';
+                            for (const char* p = tag; *p != '\0'; ++p) parsed_name[have++] = *p;
+                            parsed_name[have++] = ']';
+                            parsed_name[have]   = '\0';
+                        }
+                    }
                 }
             }
             break;
@@ -731,6 +754,11 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
         if (have_banner && banner_writable) {
             strncpy(h.banner, parsed_banner, sizeof(h.banner) - 1);
             h.banner[sizeof(h.banner) - 1] = '\0';
+        }
+        // slice-0240: SRV-inferred port bits are additive; idempotent under OR.
+        // Probe-free port discovery for mDNS-advertising hosts.
+        if (parsed_srv_ports_mask != 0) {
+            h.ports_mask |= parsed_srv_ports_mask;
         }
         if (have_server_ip && gateway_ip_ == 0) {
             gateway_ip_ = parsed_server_ip_be;

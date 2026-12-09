@@ -51,6 +51,32 @@ constexpr uint32_t LAN_PORT_TCP_MASK =
 constexpr uint32_t LAN_PORT_UDP_MASK =
     (1u << LAN_PORT_MDNS) | (1u << LAN_PORT_SSDP) | (1u << LAN_PORT_NBNS);
 
+/// slice-0240: reverse lookup from an advertised-service port (mDNS SRV rtype 33)
+/// to the `LanProbedPort` bit the engine should set in `ports_mask`. Returns true
+/// and writes to `*out` on a hit, false otherwise. Unmapped ports are a silent
+/// no-op at the caller. Linear scan is faster than a hash on this small fixed
+/// table and allocates nothing.
+inline bool srvPortToBit(uint16_t port, LanProbedPort* out) {
+    struct Entry { uint16_t port; LanProbedPort bit; };
+    static constexpr Entry kTable[] = {
+        {   22, LAN_PORT_SSH },
+        {   23, LAN_PORT_TELNET },
+        {   80, LAN_PORT_HTTP },
+        {  443, LAN_PORT_HTTPS },
+        {  445, LAN_PORT_SMB },
+        {  554, LAN_PORT_RTSP },
+        { 3389, LAN_PORT_RDP },
+        { 5900, LAN_PORT_VNC },
+        { 8080, LAN_PORT_HTTP_ALT },
+        { 9100, LAN_PORT_PRINTER_RAW },
+        {62078, LAN_PORT_LOCKDOWN },
+    };
+    for (const auto& e : kTable) {
+        if (e.port == port) { if (out) *out = e.bit; return true; }
+    }
+    return false;
+}
+
 /// Flags bitfield for LanHost::flags.
 enum LanHostFlag : uint8_t {
     LAN_HOST_FLAG_GATEWAY     = 1u << 0,

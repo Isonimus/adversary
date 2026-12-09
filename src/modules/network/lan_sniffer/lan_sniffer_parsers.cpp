@@ -8,6 +8,8 @@
 #include <cctype>
 #include <cstring>
 
+#include "modules/network/lan_recon/lan_host.h"  // slice-0240: srvPortToBit
+
 namespace adversary {
 
 namespace {
@@ -326,6 +328,19 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
                     out->has_host_name = true;
                 }
             }
+            // slice-0240: SRV (33) rdata is `prio(2) weight(2) port(2) target(...)`.
+            // Read the port and set the matching LanProbedPort bit on the mask.
+            // The target name is intentionally not decoded: the port is the
+            // signal for probe-free port discovery; who the device *is* comes
+            // from PTR/A/TXT in the same datagram.
+            if (rtype == 33 && rdlen >= 6) {
+                uint16_t port = (static_cast<uint16_t>(payload[pos + 4]) << 8) |
+                                 static_cast<uint16_t>(payload[pos + 5]);
+                LanProbedPort bit;
+                if (srvPortToBit(port, &bit)) {
+                    out->srv_ports_mask |= (1u << static_cast<uint32_t>(bit));
+                }
+            }
             // slice-0239: TXT (16) rdata is a sequence of length-prefixed
             // key=value substrings. Walk them bounded by rdlen; harvest the
             // model and friendly-name slots by fixed precedence.
@@ -383,8 +398,9 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
     if (!walk_rrs(nscount)) return false;
     if (!walk_rrs(arcount)) return false;
 
-    return out->has_host_name || out->has_service_type ||
-           out->has_txt_model || out->has_txt_friendly;
+    return out->has_host_name   || out->has_service_type ||
+           out->has_txt_model   || out->has_txt_friendly ||
+           out->srv_ports_mask != 0;
 }
 
 // ================================================================
@@ -534,6 +550,19 @@ bool parseNbns(const uint8_t* payload, size_t len, NbnsParseResult* out) {
         rpos += rdlen;
     }
     return true;
+}
+
+// slice-0240: NetBIOS suffix → short role tag the engine appends to the host
+// name in brackets. Returns a pointer to a static string literal; "" for
+// suffixes that are either group-only (filtered elsewhere) or not worth
+// surfacing. Three unique suffixes carry a useful role for the operator.
+const char* nbnsSuffixTag(uint8_t suffix) {
+    switch (suffix) {
+        case 0x00: return "WS";   // workstation / plain unique host name
+        case 0x03: return "USR";  // messenger-service user name
+        case 0x20: return "SRV";  // file-server service
+        default:   return "";
+    }
 }
 
 } // namespace adversary

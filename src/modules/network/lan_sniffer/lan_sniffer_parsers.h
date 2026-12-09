@@ -62,6 +62,10 @@ struct DnsWireParseResult {
     /// holds the highest-priority of `fn` > `ty` (human-set device label).
     char txt_model[32];
     char txt_friendly[32];
+    /// slice-0240: bitmask of `LanProbedPort` bits inferred from SRV (rtype 33)
+    /// records in the datagram. The engine ORs this into the host's `ports_mask`.
+    /// Zero if no SRV record advertised a port we recognise.
+    uint32_t srv_ports_mask;
     bool has_host_name;
     bool has_service_type;
     bool has_txt_model;
@@ -103,5 +107,15 @@ struct NbnsParseResult {
 /// 32-byte first-level-encoded name. Returns false if truncated or
 /// malformed.
 bool parseNbns(const uint8_t* payload, size_t len, NbnsParseResult* out);
+
+/// slice-0240: NetBIOS suffix byte → short role tag the engine appends to the
+/// host name in brackets (`"SERGIO-PC [SRV]"`). Returns an empty string for
+/// suffixes that are either group-only (filtered elsewhere) or not worth
+/// surfacing. Covers the three useful unique suffixes:
+///   0x00 → "WS"  (workstation / plain host)
+///   0x03 → "USR" (messenger-service user name)
+///   0x20 → "SRV" (file-server service)
+/// The return is a pointer to a static string literal; never nullptr.
+const char* nbnsSuffixTag(uint8_t suffix);
 
 } // namespace adversary
