@@ -87,6 +87,26 @@ bool looksLikeUuidPrefix(const char* s) {
     if (s[18] != '-') return false;
     return true;
 }
+/// slice-0242: AirPlay / Chromecast per-device instance ids land as
+/// `<>=8 hex>-<>=8 hex>` with no further dashes or dots (field-observed
+/// 2026-12-10: `00008150-00474503C99`). `looksLikeUuidPrefix` requires the
+/// full 8-4-4-dash structure and misses these. This predicate closes the gap
+/// without re-matching the UUID shape (so the two remain independent). A
+/// trailing `.local` on a legitimate hostname fails the tight tail check and
+/// is kept; broaden only if a dotted variant is field-observed (rule of
+/// three).
+bool looksLikeHexInstanceId(const char* s) {
+    if (s == nullptr) return false;
+    size_t i = 0;
+    while (s[i] != '\0' && isHexDigit(s[i])) ++i;
+    if (i < 8) return false;
+    if (s[i] != '-') return false;
+    size_t j = i + 1;
+    while (s[j] != '\0' && isHexDigit(s[j])) ++j;
+    if (j - (i + 1) < 8) return false;
+    if (s[j] != '\0') return false;
+    return true;
+}
 /// A decoded DNS label of pure digits ("192") is almost always a reverse-DNS
 /// or IP-literal leak, never a hostname. Reject the whole name when the first
 /// label (up to the first '.') is all digits.
@@ -578,6 +598,7 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                 if (r.has_txt_friendly) {
                     if (!have_name ||
                         looksLikeUuidPrefix(parsed_name) ||
+                        looksLikeHexInstanceId(parsed_name) ||
                         firstLabelIsAllDigits(parsed_name) ||
                         looksLikeServiceInstanceLabel(parsed_name)) {
                         strncpy(parsed_name, r.txt_friendly, sizeof(parsed_name) - 1);
@@ -626,7 +647,13 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                 // only reliable discriminator, which is why `r.is_group` exists.
                 bool suffix_group_only = (r.suffix == 0x1B || r.suffix == 0x1C ||
                                           r.suffix == 0x1D || r.suffix == 0x1E);
-                if (!r.is_group && !suffix_group_only) {
+                // slice-0242: `__MSBROWSE__<01>` is the 15-char magic
+                // registration used in NetBIOS master-browser elections, not
+                // a real host. Some stacks register it unique (G bit off) so
+                // it slips through the group-only filter above.
+                bool is_msbrowse =
+                    std::strcmp(r.netbios_name, "__MSBROWSE__") == 0;
+                if (!r.is_group && !suffix_group_only && !is_msbrowse) {
                     strncpy(parsed_name, r.netbios_name, sizeof(parsed_name) - 1);
                     parsed_name[sizeof(parsed_name) - 1] = '\0';
                     have_name = true;
@@ -659,6 +686,7 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
     // before commit. UUID instance labels (mDNS Sonos / Spotify Connect, SSDP USN) and
     // numeric-leading labels (reverse-DNS leaks, IP literals) are never host names.
     if (have_name && (looksLikeUuidPrefix(parsed_name) ||
+                      looksLikeHexInstanceId(parsed_name) ||
                       firstLabelIsAllDigits(parsed_name) ||
                       looksLikeServiceInstanceLabel(parsed_name))) {
         have_name = false;

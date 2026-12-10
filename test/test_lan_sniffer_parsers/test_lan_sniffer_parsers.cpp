@@ -618,6 +618,92 @@ void test_txt_handles_zero_length_substring() {
     TEST_ASSERT_EQUAL_STRING("Foo", r.txt_model);
 }
 
+// ============================================================================
+// slice-0242: filter + parser hygiene
+// ============================================================================
+
+// A PTR answer whose owner is the DNS-SD meta-query `_services._dns-sd._udp.local`
+// must NOT land in `out->service_type`: it is a meta-query key, not a service
+// the host provides.
+void test_dns_wire_rejects_services_meta_query_as_service_type() {
+    uint8_t buf[] = {
+        0x00, 0x00, 0x84, 0x00,
+        0x00, 0x00,                                           // qd=0
+        0x00, 0x01,                                           // an=1
+        0x00, 0x00, 0x00, 0x00,
+        // name: _services._dns-sd._udp.local
+        9,  '_','s','e','r','v','i','c','e','s',
+        7,  '_','d','n','s','-','s','d',
+        4,  '_','u','d','p',
+        5,  'l','o','c','a','l',
+        0x00,
+        0x00, 0x0C,                                           // type PTR
+        0x00, 0x01,                                           // class IN
+        0x00, 0x00, 0x00, 0x78,                               // TTL
+        0x00, 0x00                                            // rdlength 0
+    };
+    DnsWireParseResult r;
+    parseDnsWire(buf, sizeof(buf), &r);
+    TEST_ASSERT_FALSE(r.has_service_type);
+    TEST_ASSERT_FALSE(r.has_host_name);
+}
+
+// mDNS answer payloads with arbitrary rdata can carry the ASCII bytes "HTTP"
+// in the first 32 bytes without being HTTP. The tightened check requires
+// "HTTP/1." so incidental bytes do not reach the SSDP parser.
+void test_ssdp_rejects_payload_with_incidental_http_bytes() {
+    uint8_t buf[32] = {
+        0x00, 0x00, 'H','T','T','P', 0xAB, 0xCD,
+        'f','o','o', 0,0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+    };
+    SsdpParseResult r;
+    TEST_ASSERT_FALSE(parseSsdp(buf, sizeof(buf), &r));
+}
+
+// A legitimate SSDP M-SEARCH (request-line form) still parses, because
+// "HTTP/1." appears in the request line within the first 32 bytes.
+void test_ssdp_accepts_m_search_request_line() {
+    const char* msg =
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        "USER-AGENT: iOS/17.0 UPnP/1.1 iTunes/17\r\n"
+        "\r\n";
+    SsdpParseResult r;
+    TEST_ASSERT_TRUE(parseSsdp(reinterpret_cast<const uint8_t*>(msg),
+                               std::strlen(msg), &r));
+    TEST_ASSERT_TRUE(r.has_user_agent);
+}
+
+// A clean Answer-section A record followed by a malformed Additional-section
+// OPT (owner starts with reserved length byte 0x40) must preserve the
+// Answer-section findings. Pre-slice behaviour: walk_rrs on arcount returned
+// false and the whole payload was discarded.
+void test_dns_wire_preserves_answer_on_malformed_additional() {
+    uint8_t buf[] = {
+        0x00, 0x00, 0x84, 0x00,
+        0x00, 0x00,                                           // qd=0
+        0x00, 0x01,                                           // an=1
+        0x00, 0x00,                                           // ns=0
+        0x00, 0x01,                                           // ar=1
+        // Answer: owner "foo.local" A record
+        3,  'f','o','o',
+        5,  'l','o','c','a','l',
+        0x00,
+        0x00, 0x01,                                           // type A
+        0x00, 0x01,                                           // class IN
+        0x00, 0x00, 0x00, 0x78,                               // TTL
+        0x00, 0x04,                                           // rdlength 4
+        0xC0, 0xA8, 0x01, 0x01,                               // 192.168.1.1
+        // Additional: owner begins with reserved length byte 0x40
+        0x40,
+        0xDE, 0xAD, 0xBE, 0xEF,
+    };
+    DnsWireParseResult r;
+    TEST_ASSERT_TRUE(parseDnsWire(buf, sizeof(buf), &r));
+    TEST_ASSERT_TRUE(r.has_host_name);
+    TEST_ASSERT_EQUAL_STRING("foo.local", r.host_name);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_dhcp_parse_hostname_and_vendor);
@@ -656,5 +742,10 @@ int main() {
     RUN_TEST(test_nbns_suffix_tag_unknown_suffix);
     // slice-0241 adversarial-pass fix
     RUN_TEST(test_dns_wire_rejects_crafted_reserved_length_byte);
+    // slice-0242: filter + parser hygiene
+    RUN_TEST(test_dns_wire_rejects_services_meta_query_as_service_type);
+    RUN_TEST(test_ssdp_rejects_payload_with_incidental_http_bytes);
+    RUN_TEST(test_ssdp_accepts_m_search_request_line);
+    RUN_TEST(test_dns_wire_preserves_answer_on_malformed_additional);
     return UNITY_END();
 }

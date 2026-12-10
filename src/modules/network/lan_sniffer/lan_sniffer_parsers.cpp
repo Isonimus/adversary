@@ -173,6 +173,13 @@ bool isServiceType(const char* name) {
     return name != nullptr && name[0] == '_';
 }
 
+/// slice-0242: the DNS-SD meta-query owner `_services._dns-sd._udp.local` is
+/// a lookup key, not a service a host provides. Reject it so it never lands
+/// in `out->service_type` (nor in `out->host_name`).
+bool isServicesMetaQuery(const char* name) {
+    return name != nullptr && std::strncmp(name, "_services.", 10) == 0;
+}
+
 /// Case-insensitive suffix match for null-terminated strings.
 bool endsWithCi(const char* s, const char* suffix) {
     if (s == nullptr || suffix == nullptr) return false;
@@ -319,8 +326,12 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
 
             // Reverse-DNS PTR (`5.1.168.192.in-addr.arpa`) is a lookup key for
             // address→name, not a hostname. Skip the owner entirely for those.
+            // slice-0242: same for `_services._dns-sd._udp.local` (DNS-SD
+            // meta-query) — the owner is a lookup key, not a host-provided
+            // service.
             bool owner_is_reverse = isReverseDnsName(namebuf);
-            if (!owner_is_reverse) {
+            bool owner_is_services_meta = isServicesMetaQuery(namebuf);
+            if (!owner_is_reverse && !owner_is_services_meta) {
                 if (!out->has_service_type && isServiceType(namebuf)) {
                     bounded_copy(out->service_type, sizeof(out->service_type),
                                  reinterpret_cast<const uint8_t*>(namebuf),
@@ -403,7 +414,11 @@ bool parseDnsWire(const uint8_t* payload, size_t len, DnsWireParseResult* out) {
 
     if (!walk_rrs(ancount)) return false;
     if (!walk_rrs(nscount)) return false;
-    if (!walk_rrs(arcount)) return false;
+    // slice-0242: the Additional section (OPT pseudo-RRs, DNSSEC glue) is the
+    // tail; a malformed RR here must not discard legitimate Answer-section
+    // fields already in `*out`. Treat failure as "stop walking", not "discard
+    // everything."
+    (void)walk_rrs(arcount);
 
     return out->has_host_name   || out->has_service_type ||
            out->has_txt_model   || out->has_txt_friendly ||
@@ -453,16 +468,17 @@ bool parseSsdp(const uint8_t* payload, size_t len, SsdpParseResult* out) {
 
     *out = {};
 
-    // Minimal sniff: look for "HTTP" or "NOTIFY" or "M-SEARCH" in the first
-    // 16 bytes to confirm this is HTTP-over-UDP.
+    // slice-0242: sniff for the HTTP response/request line in the first 32
+    // bytes. Insist on "HTTP/1." (response status line or the trailing
+    // `HTTP/1.1` of a `NOTIFY * HTTP/1.1` / `M-SEARCH * HTTP/1.1` request)
+    // so mDNS answers whose binary rdata incidentally spells "HTTP" do not
+    // feed this parser.
     bool looks_http = false;
     size_t scan = len < 32 ? len : 32;
-    for (size_t i = 0; i + 4 <= scan; ++i) {
-        if (ci_memcmp(payload + i, "HTTP", 4) == 0) { looks_http = true; break; }
+    for (size_t i = 0; i + 7 <= scan; ++i) {
+        if (ci_memcmp(payload + i, "HTTP/1.", 7) == 0) { looks_http = true; break; }
     }
-    if (!looks_http && scan >= 6 && ci_memcmp(payload, "NOTIFY", 6) != 0) {
-        return false;
-    }
+    if (!looks_http) return false;
 
     size_t vlen = 0;
     const uint8_t* v;
