@@ -248,6 +248,7 @@ bool LanSniffer::start() {
     head_.store(0);
     tail_.store(0);
     dropped_.store(0);
+    pushed_.store(0);
     g_instance_ = this;
 
     wifi_promiscuous_filter_t f{};
@@ -316,6 +317,7 @@ bool LanSniffer::start() {
     head_.store(0);
     tail_.store(0);
     dropped_.store(0);
+    pushed_.store(0);
     g_instance_ = this;
     active_.store(true);
     return true;

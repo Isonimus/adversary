@@ -154,6 +154,7 @@ LanReconEngine::LanReconEngine()
       sniffer_(),
       ssid_{0},
       self_mac_{0},
+      ap_bssid_{0},
       self_ip_(0),
       gateway_ip_(0),
       netmask_(0),
@@ -220,6 +221,14 @@ bool LanReconEngine::start(const char* ssid, uint32_t self_ip_be, uint32_t gatew
     if (esp_wifi_get_mac(WIFI_IF_STA, self_mac_) != ESP_OK) {
         LOG_W("LANENG", "start: esp_wifi_get_mac failed");
         return false;
+    }
+    // slice-0243: cache our connected AP's BSSID to refuse non-DHCP passive
+    // frames whose 802.11 addr2 is the gateway BSSID (bridged wired client
+    // with sender_ip == 0 that would otherwise paint the gateway row).
+    std::memset(ap_bssid_, 0, sizeof(ap_bssid_));
+    wifi_ap_record_t ap_info{};
+    if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK) {
+        std::memcpy(ap_bssid_, ap_info.bssid, 6);
     }
     // slice-0186: promiscuous sniffer runs for the engine's lifetime so hosts that
     // announce themselves after the sweep (gratuitous ARP, delayed replies) land in
@@ -570,7 +579,15 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                         have_banner = true;
                     }
                 }
-                if (r.has_server_ip) {
+                // slice-0243: a sniffed DHCP Server Identifier is only
+                // authoritative on an ACK whose yiaddr matches our own
+                // station IP (the server that just bound us). A rogue
+                // OFFER on the segment would otherwise seed gateway_ip_
+                // with the rogue IP, and ARP replies would then tag the
+                // wrong row as GATEWAY.
+                constexpr uint8_t kDhcpMsgtypeAck = 5;
+                if (r.has_server_ip && r.message_type == kDhcpMsgtypeAck &&
+                    r.has_yiaddr && r.yiaddr_be == self_ip_) {
                     have_server_ip = true;
                     parsed_server_ip_be = r.server_ip_be;
                 }
@@ -753,6 +770,18 @@ void LanReconEngine::ingestDispatched(const LanSniffEntry& entry) {
                 if (inserted) queueBackfillArp(entry.sender_ip_be);
             }
         } else {
+            // slice-0243: sender_ip == 0 (link-local first-announce, mDNS
+            // probe, etc.) with sender_mac == gateway BSSID is the
+            // bridged-wired-host trap: 802.11 addr2 is the gateway BSSID,
+            // not the real client's MAC. No reliable attribution, so
+            // refuse the commit instead of painting the gateway row. The
+            // DHCP path's own CHADDR trust check (slice-0236 round-3) is
+            // the authoritative route for those frames.
+            bool bssid_known = (ap_bssid_[0] | ap_bssid_[1] | ap_bssid_[2] |
+                                ap_bssid_[3] | ap_bssid_[4] | ap_bssid_[5]) != 0;
+            if (bssid_known && std::memcmp(entry.sender_mac, ap_bssid_, 6) == 0) {
+                return;
+            }
             auto res = hosts_.upsertArp(entry.sender_mac, entry.sender_ip_be, millis());
             index = res.index;
             inserted = res.inserted;

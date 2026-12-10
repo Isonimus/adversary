@@ -194,6 +194,9 @@ private:
     LanSniffer        sniffer_;
     char              ssid_[33];
     uint8_t           self_mac_[6];
+    uint8_t           ap_bssid_[6];          // slice-0243: cached on start, used to refuse
+                                             // non-DHCP frames whose 802.11 addr2 is the
+                                             // gateway BSSID on a bridged wired host
     uint32_t          self_ip_;
     uint32_t          gateway_ip_;
     uint32_t          netmask_;
