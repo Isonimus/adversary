@@ -592,7 +592,6 @@ void LanReconScreen::setupActionMenu(const LanHost& host) {
     actionMenu_.addItem('S', "Scan TCP", true);
     actionMenu_.addItem('U', "Scan UDP", true);
     actionMenu_.addItem('I', "Inspect details", true);
-    actionMenu_.addItem('D', "Open in dashboard", true);
     // Whitelist row flips Add/Remove based on the current entry's state, same pattern
     // the WiFi scanner uses for Connect/Disconnect.
     bool whitelisted = false;
@@ -663,11 +662,6 @@ void LanReconScreen::handleAction(char action) {
             EventBus::getInstance().queue(evt);
             break;
         }
-        case 'D': case 'd':
-            // Dashboard push lives with the dashboard LAN table (follow-up slice); the
-            // engine's LAN_HOST_* events already feed it once that lands.
-            ToastManager::getInstance().show("dashboard push: pending");
-            break;
         case 'W': case 'w': {
             // Toggle whitelist membership for this MAC, persist to SD. On present, drop
             // the entry (compacting the array by moving the last entry into the slot).
