@@ -313,6 +313,80 @@ void test_backfillMacByIp_merges_two_existing_rows() {
     TEST_ASSERT_EQUAL_INT(survivor, t.findByIp(0xC0A80101));
 }
 
+// --- slice-0241: adversarial-pass fixes -------------------------------------
+
+void test_backfill_merge_picks_authoritative_ip() {
+    // DHCP re-lease scenario (adversarial finding A#1).
+    //  - client's old row: (MAC_A, 192.168.1.42) — a prior ARP/OFFER result.
+    //  - IP-seed row created from an mDNS frame off the NEW lease IP:
+    //    (0-MAC, 192.168.1.80).
+    //  - DHCP OFFER arrives: CHADDR = MAC_A, yiaddr = 192.168.1.80.
+    //    Engine calls backfillMacByIp(MAC_A, 0xC0A80150, now).
+    // Expected survivor: MAC_A at the NEW IP 192.168.1.80, not the stale 0.42.
+    LanHostTable t;
+    auto mac_row = t.upsertArp(MAC_A, 0xC0A8012A, 1000);  // old lease
+    int ip_row   = seedByIp(t, 0xC0A80150, 1500, "sergio-pc");
+
+    int survivor = t.backfillMacByIp(MAC_A, 0xC0A80150, 2000);
+    TEST_ASSERT_EQUAL_INT(mac_row.index, survivor);
+    TEST_ASSERT_EQUAL_UINT32(0xC0A80150, t.at(static_cast<size_t>(survivor)).ip);
+    TEST_ASSERT_EQUAL_STRING("sergio-pc",
+                             t.at(static_cast<size_t>(survivor)).name);
+    TEST_ASSERT_TRUE(t.hasFlag(ip_row, LAN_HOST_FLAG_DELETED));
+    TEST_ASSERT_EQUAL_INT(survivor, t.findByIp(0xC0A80150));
+    TEST_ASSERT_EQUAL_INT(-1, t.findByIp(0xC0A8012A));  // old IP gone
+}
+
+void test_upsert_reuses_tombstoned_slot_at_capacity() {
+    // Adversarial finding A#2: a merge-saturated table must not permanently
+    // refuse new hosts. upsertArp walks for a tombstoned slot before -1.
+    LanHostTable t;
+    // Fill to cap.
+    for (size_t i = 0; i < LAN_HOST_TABLE_CAPACITY; ++i) {
+        uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00,
+                          static_cast<uint8_t>(i >> 8),
+                          static_cast<uint8_t>(i & 0xff)};
+        auto r = t.upsertArp(mac, 0xC0A80000u | static_cast<uint32_t>(i), 1000);
+        TEST_ASSERT_TRUE(r.inserted);
+    }
+    TEST_ASSERT_TRUE(t.full());
+    // Tombstone slot 7 via a merge (dst = slot 0, src = slot 7). Both carry
+    // distinct MACs, so mergeRow is valid.
+    TEST_ASSERT_TRUE(t.mergeRow(0, 7));
+    TEST_ASSERT_TRUE(t.hasFlag(7, LAN_HOST_FLAG_DELETED));
+
+    // New host arrives. Pre-slice-0241 this returned {-1, false, false};
+    // now it reuses slot 7.
+    uint8_t new_mac[6] = {0x02, 0xff, 0xff, 0xff, 0xff, 0xaa};
+    auto r = t.upsertArp(new_mac, 0xC0A8DEAD, 3000);
+    TEST_ASSERT_EQUAL_INT(7, r.index);
+    TEST_ASSERT_TRUE(r.inserted);
+    TEST_ASSERT_FALSE(r.absorbed);
+    TEST_ASSERT_FALSE(t.hasFlag(7, LAN_HOST_FLAG_DELETED));  // reclaimed
+    TEST_ASSERT_EQUAL_MEMORY(new_mac, t.at(7).mac, 6);
+    TEST_ASSERT_EQUAL_UINT32(0xC0A8DEAD, t.at(7).ip);
+    TEST_ASSERT_EQUAL_UINT32(3000, t.at(7).first_seen_ms);
+}
+
+void test_upsert_returns_negative_only_when_no_tombstone_available() {
+    // Regression guard: pre-slice-0241 behaviour at saturation with NO
+    // tombstones still fires. Calling code (sat_dropped_ counter) depends
+    // on it.
+    LanHostTable t;
+    for (size_t i = 0; i < LAN_HOST_TABLE_CAPACITY; ++i) {
+        uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00,
+                          static_cast<uint8_t>(i >> 8),
+                          static_cast<uint8_t>(i & 0xff)};
+        t.upsertArp(mac, 0xC0A80000u | static_cast<uint32_t>(i), 1000);
+    }
+    TEST_ASSERT_TRUE(t.full());
+    uint8_t new_mac[6] = {0x02, 0xff, 0xff, 0xff, 0xff, 0xaa};
+    auto r = t.upsertArp(new_mac, 0xC0A8DEAD, 3000);
+    TEST_ASSERT_EQUAL_INT(-1, r.index);
+    TEST_ASSERT_FALSE(r.inserted);
+    TEST_ASSERT_FALSE(r.absorbed);
+}
+
 void test_clear_empties_table() {
     LanHostTable t;
     t.upsertArp(MAC_A, 0xC0A80001, 1000);
@@ -345,6 +419,10 @@ int main(int, char**) {
     RUN_TEST(test_find_by_mac_and_ip_skip_tombstone);
     RUN_TEST(test_merge_probe_skips_tombstone);
     RUN_TEST(test_backfillMacByIp_merges_two_existing_rows);
+    // slice-0241 adversarial-pass fixes
+    RUN_TEST(test_backfill_merge_picks_authoritative_ip);
+    RUN_TEST(test_upsert_reuses_tombstoned_slot_at_capacity);
+    RUN_TEST(test_upsert_returns_negative_only_when_no_tombstone_available);
     RUN_TEST(test_clear_empties_table);
     return UNITY_END();
 }

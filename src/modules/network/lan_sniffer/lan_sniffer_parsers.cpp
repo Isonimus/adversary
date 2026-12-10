@@ -124,6 +124,13 @@ namespace {
 size_t decodeDnsName(const uint8_t* base, size_t base_len, size_t start,
                      char* out, size_t out_cap, size_t* consumed) {
     if (out_cap == 0 || consumed == nullptr) return 0;
+    // slice-0241 fix: zero the consumed sentinel on entry so every failure
+    // path naturally leaves it at 0. `parseDnsWire`'s question and RR loops
+    // share one `consumed` local via lambda capture; a prior successful
+    // decode would otherwise leave a non-zero value that masks a later
+    // malformed decode (`if (n == 0 && consumed == 0)` would miss), letting
+    // attacker-chosen bytes drive the parser past a reserved length byte.
+    *consumed = 0;
     size_t pos = start;
     size_t out_pos = 0;
     int    jumps = 0;

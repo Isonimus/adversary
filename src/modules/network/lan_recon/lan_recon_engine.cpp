@@ -897,10 +897,19 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
         (scope == LanProbeScope::TCP) ? LAN_PORT_TCP_MASK : LAN_PORT_UDP_MASK;
     uint32_t target_ip = 0;
     uint32_t preserved_other_mask = 0;
+    // slice-0241 fix: snapshot the row's MAC alongside its IP. At commit the
+    // probe re-checks both the tombstone flag and the MAC: a merge between
+    // dispatch and completion would have folded this row into another slot,
+    // and the stale probe's result must not paint the tombstone (silently
+    // lost because UI filters tombstones) or re-route to the surviving row
+    // (would corrupt it with stale data). Discard cleanly instead.
+    uint8_t target_mac[6] = {0};
     {
         HostsLock lock(this);
+        if (hosts_.hasFlag(index, LAN_HOST_FLAG_DELETED)) return;
         LanHost& host = const_cast<LanHost&>(hosts_.at(static_cast<size_t>(index)));
         target_ip             = host.ip;
+        memcpy(target_mac, host.mac, 6);
         host.ports_mask      &= ~scope_mask;
         preserved_other_mask  = host.ports_mask;
         // slice-0236 hotfix: do NOT wipe host.name on UDP rescan, and do NOT
@@ -1102,6 +1111,20 @@ void LanReconEngine::probeHostAt(int index, LanProbeScope scope) {
     // Commit (or revert on cancel) under the lock in one coherent write.
     {
         HostsLock lock(this);
+        // slice-0241 fix: between dispatch and commit the row may have been
+        // tombstoned by a `mergeRow` or had its MAC overwritten by a
+        // CHADDR-bind on a different host. Discard the stale result cleanly;
+        // the real surviving row (if any) will pick up a fresh probe when
+        // the operator asks. Painting a tombstone is silent data loss; a MAC
+        // mismatch would re-route the mask onto the wrong host.
+        if (hosts_.hasFlag(index, LAN_HOST_FLAG_DELETED)) return;
+        if (memcmp(hosts_.at(static_cast<size_t>(index)).mac, target_mac, 6) != 0) {
+            // Slot now holds a different host. Clear the stale probing=1 we
+            // set at dispatch (the UI would otherwise show "probing..." on
+            // the new occupant forever) and discard the result.
+            const_cast<LanHost&>(hosts_.at(static_cast<size_t>(index))).probing = 0;
+            return;
+        }
         LanHost& host = const_cast<LanHost&>(hosts_.at(static_cast<size_t>(index)));
         const bool cancelled = cancel_probe_.load() || cancel_.load();
         if (cancelled) {

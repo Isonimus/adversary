@@ -217,7 +217,27 @@ public:
                 }
             }
         }
-        if (full()) return { -1, false, false };
+        if (full()) {
+            // slice-0241 fix: a tombstoned slot (set by `mergeRow`) still
+            // counts against `count_`, so without this scan a session that
+            // ever dedups its way to capacity permanently refuses new hosts.
+            // Reuse the first tombstoned slot in place; the slot's index is
+            // stable (a probe that captured this specific index already lost
+            // its result when the tombstone was set, so repurposing the slot
+            // is no regression).
+            for (size_t i = 0; i < count_; ++i) {
+                if (hosts_[i].flags & static_cast<uint8_t>(LAN_HOST_FLAG_DELETED)) {
+                    LanHost& h = hosts_[i];
+                    std::memset(&h, 0, sizeof(LanHost));
+                    memcpy(h.mac, mac, 6);
+                    h.ip = ip;
+                    h.first_seen_ms = now_ms;
+                    h.last_seen_ms  = now_ms;
+                    return { static_cast<int>(i), true, false };
+                }
+            }
+            return { -1, false, false };
+        }
         LanHost& h = hosts_[count_];
         memcpy(h.mac, mac, 6);
         h.ip = ip;
@@ -262,6 +282,12 @@ public:
         // order), collapse them via `mergeRow`.
         if (seed_idx >= 0 && mac_idx >= 0 && seed_idx != mac_idx) {
             mergeRow(mac_idx, seed_idx);  // dst = MAC-bound row keeps its real MAC
+            // slice-0241 fix: write the authoritative IP (caller's ip_be: DHCP
+            // yiaddr or ARP reply_ip_be) onto dst unconditionally. mergeRow
+            // leaves dst.ip untouched when dst.ip is non-zero, which drops a
+            // fresh DHCP lease IP when the client's prior row still carries
+            // the old lease IP.
+            hosts_[mac_idx].ip           = ip_be;
             hosts_[mac_idx].last_seen_ms = now_ms;
             return mac_idx;
         }

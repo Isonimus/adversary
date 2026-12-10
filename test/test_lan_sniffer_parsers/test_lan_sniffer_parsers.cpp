@@ -491,6 +491,39 @@ void buildMdnsWithSrv(std::vector<uint8_t>& buf, uint16_t port, uint16_t rdlen_o
 
 } // namespace
 
+// slice-0241: crafted DNS datagram whose first question decodes cleanly
+// (sets `consumed` to a non-zero value) and whose second name starts with
+// a reserved length byte (0x40). Pre-fix, `decodeDnsName` early-returned 0
+// without zeroing `*consumed`, and `parseDnsWire`'s shared `consumed` local
+// retained the first decode's value so the guard
+// `if (n == 0 && consumed == 0) return false;` missed, letting the parser
+// step forward into attacker-controlled bytes. The fix (`*consumed = 0;`
+// at entry to decodeDnsName) ensures a malformed-decode always surfaces.
+void test_dns_wire_rejects_crafted_reserved_length_byte() {
+    uint8_t buf[] = {
+        // header: qd=2, an=0, ns=0, ar=0
+        0x00, 0x00, 0x00, 0x00,
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        // question 1: "a" (clean, consumed=3)
+        0x01, 'a', 0x00,
+        0x00, 0x01,  // qtype A
+        0x00, 0x01,  // qclass IN
+        // question 2: owner begins with reserved 0x40
+        0x40,
+        // Padding bytes the attacker would hope the parser steps into.
+        0xDE, 0xAD, 0xBE, 0xEF,
+    };
+    DnsWireParseResult r;
+    // False return is the correct outcome; the critical invariant is that no
+    // attacker bytes landed in the output struct.
+    parseDnsWire(buf, sizeof(buf), &r);
+    TEST_ASSERT_FALSE(r.has_host_name);
+    TEST_ASSERT_FALSE(r.has_service_type);
+    TEST_ASSERT_FALSE(r.has_txt_model);
+    TEST_ASSERT_FALSE(r.has_txt_friendly);
+    TEST_ASSERT_EQUAL_UINT32(0, r.srv_ports_mask);
+}
+
 void test_srv_record_sets_port_bit_for_known_port() {
     std::vector<uint8_t> buf;
     buildMdnsWithSrv(buf, 5900);  // VNC
@@ -621,5 +654,7 @@ int main() {
     RUN_TEST(test_nbns_suffix_tag_server);
     RUN_TEST(test_nbns_suffix_tag_messenger_user);
     RUN_TEST(test_nbns_suffix_tag_unknown_suffix);
+    // slice-0241 adversarial-pass fix
+    RUN_TEST(test_dns_wire_rejects_crafted_reserved_length_byte);
     return UNITY_END();
 }
