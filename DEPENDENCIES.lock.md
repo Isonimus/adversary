@@ -25,13 +25,18 @@ listed here, that is drift — investigate before trusting the build.
   below predates the latest release tag, so a release can't be cut on an unverified
   snapshot (slice-0080). Keeping this stamp current on every release keeps the gate green.
 
-Last verified: 2026-12-07 (v0.13.1 cut): native 1480/1480, cardputer + m5stick
-builds SUCCESS. Cardputer RAM 70,896 B / Flash 2,648,355 B; m5stick RAM
-72,280 B / Flash 2,617,015 B. No dependency changes since the 2026-12-07
-slice-0228 stamp; the native count dropped 1484 -> 1480 as slice-0229 removed
-one WpaSecCache test and slice-0230 removed the four-test
-`test_portal_template` suite with the dead class. Re-resolved all three envs
-at release time: trees below unchanged.
+Last verified: 2026-12-10 (v0.13.2 cut): native 1535/1535, cardputer + m5stick
+builds SUCCESS. Cardputer RAM 70,896 B / Flash 2,656,443 B; m5stick RAM
+72,280 B / Flash 2,625,231 B. No dependency changes since the 2026-12-07
+stamp; the native count moved 1480 -> 1535 across the LAN recon polish cycle
+(slices 0231, 0234-0243): +25 for slice-0242 parser hygiene, +18 for
+slice-0241 dedup regression, the remainder across incidental coverage on
+the widened passive-dispatch path. Re-resolved all three envs at release
+time: trees below unchanged.
+
+Prior stamp: 2026-12-07 (v0.13.1 cut): native 1480/1480. Cardputer RAM
+70,896 B / Flash 2,648,355 B; m5stick RAM 72,280 B / Flash 2,617,015 B.
+No dependency changes since the 2026-12-07 slice-0228 stamp.
 
 Prior stamp: 2026-12-07 (slice-0228): native 1484/1484. Captured here because
 the v0.1.4 bump narrative below is still the standing explanation for the
