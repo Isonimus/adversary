@@ -884,19 +884,30 @@ bool HandshakeScreen::selectNextTarget() {
     int bestIndex = -1;
     int16_t bestScore = INT16_MIN;
 
+    // Read scan results from the cached wifi_ap_record_t array directly instead of
+    // WiFi.SSID(i)/BSSID(i)/RSSI(i)/encryptionType(i)/channel(i). Each of those does a
+    // fresh lookup and WiFi.SSID(i) in particular constructs an Arduino String by value,
+    // one malloc+free per AP per scan. On a one-hour hunt in a dense area that is thousands
+    // of varying-size heap churns against the pinned ~43 KB post-WiFi-init pool: exactly the
+    // fragmentation profile CLAUDE.md invariant #5 forbids. The record pointer is a view into
+    // Arduino's internal scan buffer, non-owning, valid until the next scan.
     for (int i = 0; i < numNetworks; i++) {
-        String ssid = WiFi.SSID(i);
-        uint8_t* bssid = WiFi.BSSID(i);
+        auto* rec = static_cast<wifi_ap_record_t*>(WiFiScanClass::getScanInfoByIndex(i));
+        if (!rec) {
+            continue;
+        }
+        const char* ssidCstr = reinterpret_cast<const char*>(rec->ssid);
+        uint8_t* bssid = rec->bssid;
 
-        if (CaptureRegistry::getInstance().hasHandshake(ssid.c_str())) {
+        if (CaptureRegistry::getInstance().hasHandshake(ssidCstr)) {
             skippedCaptured_++;
             continue;
         }
-        if (SettingsManager::getInstance().isWhitelisted(bssid, ssid.c_str())) {
+        if (SettingsManager::getInstance().isWhitelisted(bssid, ssidCstr)) {
             skippedWhitelist_++;
             continue;
         }
-        wifi_auth_mode_t authMode = WiFi.encryptionType(i);
+        const wifi_auth_mode_t authMode = rec->authmode;
         if (authMode == WIFI_AUTH_OPEN) {
             skippedOpen_++;
             continue;
@@ -908,7 +919,7 @@ bool HandshakeScreen::selectNextTarget() {
 
         const utils::TargetMemory* slot = findSlot(bssid);
         utils::TargetScoreInputs inputs{
-            /*rssi=*/static_cast<int8_t>(WiFi.RSSI(i)),
+            /*rssi=*/rec->rssi,
             /*isWpa2Psk=*/authMode == WIFI_AUTH_WPA2_PSK,
             /*pmfRequired=*/pmfRequiredForTarget(bssid),
             /*intentIsDeauthOnly=*/intentIsDeauthOnly,
@@ -917,8 +928,8 @@ bool HandshakeScreen::selectNextTarget() {
         };
         const int16_t score = utils::scoreTarget(inputs);
 
-        LOG_D("AUTOHUNT", "candidate %s RSSI:%ld clients:%u fails:%u score:%d",
-              ssid.c_str(), (long)WiFi.RSSI(i),
+        LOG_D("AUTOHUNT", "candidate %s RSSI:%d clients:%u fails:%u score:%d",
+              ssidCstr, (int)rec->rssi,
               (unsigned)inputs.observedClientsHint,
               (unsigned)inputs.priorFailures,
               (int)score);
@@ -934,11 +945,12 @@ bool HandshakeScreen::selectNextTarget() {
     }
 
     // Set target
+    auto* bestRec = static_cast<wifi_ap_record_t*>(WiFiScanClass::getScanInfoByIndex(bestIndex));
     currentTargetIndex_ = bestIndex;
-    memcpy(targetBssid_, WiFi.BSSID(bestIndex), 6);
-    strncpy(targetSsid_, WiFi.SSID(bestIndex).c_str(), 32);
+    memcpy(targetBssid_, bestRec->bssid, 6);
+    strncpy(targetSsid_, reinterpret_cast<const char*>(bestRec->ssid), 32);
     targetSsid_[32] = '\0';
-    targetChannel_ = WiFi.channel(bestIndex);
+    targetChannel_ = bestRec->primary;
     hasTarget_ = true;
 
     // Preemptively count this round as a miss and schedule the next-eligible threshold.
@@ -947,8 +959,8 @@ bool HandshakeScreen::selectNextTarget() {
     // behaviour the pre-ADR-0161 attempted-ring-buffer tombstone provided.
     recordAttemptMissForTarget(targetBssid_, now);
 
-    LOG_I("AUTOHUNT", "Selected target: %s (ch%d, RSSI:%ld, score:%d)",
-          targetSsid_, targetChannel_, (long)WiFi.RSSI(bestIndex), (int)bestScore);
+    LOG_I("AUTOHUNT", "Selected target: %s (ch%d, RSSI:%d, score:%d)",
+          targetSsid_, targetChannel_, (int)bestRec->rssi, (int)bestScore);
 
     return true;
 #else
