@@ -302,7 +302,16 @@ private:
     uint32_t handshakesCaptured_ = 0;
     uint32_t pmkidsCaptured_ = 0;
     uint32_t networksScanned_ = 0;
-    uint32_t networksSkipped_ = 0;
+    // Skipped-candidate counters, split by reason so the operator can read why
+    // the hunt is idle vs. almost-done vs. correctly whitelisted vs. being
+    // backed-off. The scoring loop + PMF-degrade-off path bump the relevant
+    // counter; the status line renders a compact "Skip: Ncap Nwl Nopen Nback"
+    // split (zero terms elided).
+    uint32_t skippedCaptured_ = 0;   // already-captured (hasHandshake)
+    uint32_t skippedWhitelist_ = 0;  // whitelisted BSSID/SSID
+    uint32_t skippedOpen_ = 0;       // open auth (nothing to crack)
+    uint32_t skippedBackoff_ = 0;    // under per-target backoff
+    uint32_t skippedPmf_ = 0;        // PMF-required + Deauth intent + degrade off
     int currentTargetIndex_ = -1;
     
     // Per-target memory table (ADR-0161). Replaces the pre-0161 attempted-BSSID ring

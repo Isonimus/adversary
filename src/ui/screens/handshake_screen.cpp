@@ -624,7 +624,11 @@ void HandshakeScreen::startCapture() {
         handshakesCaptured_ = 0;
         pmkidsCaptured_ = 0;
         networksScanned_ = 0;
-        networksSkipped_ = 0;
+        skippedCaptured_ = 0;
+        skippedWhitelist_ = 0;
+        skippedOpen_ = 0;
+        skippedBackoff_ = 0;
+        skippedPmf_ = 0;
         currentTargetIndex_ = -1;
         // Reset per-target memory for a fresh hunt: a new session should not inherit
         // backoffs or observed-client hints from the prior one (ADR-0161).
@@ -862,7 +866,14 @@ bool HandshakeScreen::selectNextTarget() {
     }
 
     networksScanned_ = numNetworks;
-    networksSkipped_ = 0;  // Reset per scan iteration
+    // Reset per-reason skip counters per scan iteration (skippedPmf_ is bumped
+    // in the LOCKING->Skipped path, not here; it still resets per-scan so the
+    // status line reflects the current scan, not lifetime totals).
+    skippedCaptured_ = 0;
+    skippedWhitelist_ = 0;
+    skippedOpen_ = 0;
+    skippedBackoff_ = 0;
+    skippedPmf_ = 0;
 
     const uint32_t now = millis();
     const bool intentIsDeauthOnly = (autoStrategy_ == utils::CaptureIntent::Deauth);
@@ -878,20 +889,20 @@ bool HandshakeScreen::selectNextTarget() {
         uint8_t* bssid = WiFi.BSSID(i);
 
         if (CaptureRegistry::getInstance().hasHandshake(ssid.c_str())) {
-            networksSkipped_++;
+            skippedCaptured_++;
             continue;
         }
         if (SettingsManager::getInstance().isWhitelisted(bssid, ssid.c_str())) {
-            networksSkipped_++;
+            skippedWhitelist_++;
             continue;
         }
         wifi_auth_mode_t authMode = WiFi.encryptionType(i);
         if (authMode == WIFI_AUTH_OPEN) {
-            networksSkipped_++;
+            skippedOpen_++;
             continue;
         }
         if (isTargetInBackoff(bssid, now)) {
-            networksSkipped_++;
+            skippedBackoff_++;
             continue;
         }
 
@@ -987,7 +998,7 @@ void HandshakeScreen::updateAutoHunt() {
                 if (latchedEffective_.strategy == utils::EffectiveStrategy::Skipped) {
                     LOG_I("AUTOHUNT", "%s: Skipped (PMF): deauth would be ineffective, degrade off",
                           targetSsid_);
-                    networksSkipped_++;
+                    skippedPmf_++;
                     setAutoHuntState(AutoHuntState::NEXT_TARGET);
                     break;
                 }
@@ -1884,7 +1895,18 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
     
     canvas.setTextColor(theme::TEXT_SECONDARY());
     canvas.setCursor(4, y);
-    canvas.printf("Networks: %lu | Skipped: %lu", networksScanned_, networksSkipped_);
+    // Compact per-reason skip split so the operator can tell "hunt almost done"
+    // (big cap/wl) from "backed off everywhere" (big back) from "PMF-blocked"
+    // (big pmf). Zero terms are elided; "Skip: 0" renders when all are zero.
+    char skipBuf[48];
+    int n = snprintf(skipBuf, sizeof(skipBuf), "Skip:");
+    if (skippedCaptured_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %lucap", skippedCaptured_);
+    if (skippedWhitelist_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %luwl", skippedWhitelist_);
+    if (skippedOpen_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %luopen", skippedOpen_);
+    if (skippedBackoff_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %luback", skippedBackoff_);
+    if (skippedPmf_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %lupmf", skippedPmf_);
+    if (n == 5) snprintf(skipBuf + n, sizeof(skipBuf) - n, " 0");  // all zero -> "Skip: 0"
+    canvas.printf("Nets: %lu | %s", networksScanned_, skipBuf);
 }
 
 
