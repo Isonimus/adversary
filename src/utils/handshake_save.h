@@ -207,18 +207,18 @@ inline SaveResult saveHandshakeToPcap(HandshakeCapture& capture,
     int packetsWritten = 0;
     
 #ifdef ESP32
-    LOG_D("HSSAVE", "hasBeacon=%d beaconLen=%u", hs.hasBeacon(), (unsigned)hs.beaconData.size());
+    LOG_D("HSSAVE", "hasBeacon=%d beaconLen=%u", hs.hasBeacon(), (unsigned)hs.beaconLen);
     LOG_D("HSSAVE", "hasM1=%d M1Len=%u, hasM2=%d M2Len=%u", hs.hasMsg1, hs.msg1Len, hs.hasMsg2, hs.msg2Len);
     LOG_D("HSSAVE", "hasM3=%d M3Len=%u, hasM4=%d M4Len=%u", hs.hasMsg3, hs.msg3Len, hs.hasMsg4, hs.msg4Len);
 #endif
-    
+
     if (hs.hasBeacon()) {
-        const size_t beaconLen = hs.beaconData.size();
-        // Sanity check beacon size (should be < 512, > 10 at minimum)
-        if (beaconLen > 512 || beaconLen < 10) {
+        const size_t beaconLen = hs.beaconLen;
+        // Sanity check beacon size (slice-0244: ceiling raised to 1024 B for 11n/ac/ax)
+        if (beaconLen > CapturedHandshake::BEACON_MAX_LEN || beaconLen < 10) {
             LOG_W("HSSAVE", "Suspicious beacon len: %u", (unsigned)beaconLen);
         }
-        pcapWriter.writePacketWithRadiotap(hs.beaconData.data(), (uint16_t)beaconLen, timestamp++);
+        pcapWriter.writePacketWithRadiotap(hs.beaconData, (uint16_t)beaconLen, timestamp++);
         packetsWritten++;
     }
     if (hs.hasMsg1 && hs.msg1Len > 0) {

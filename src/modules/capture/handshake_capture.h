@@ -158,16 +158,21 @@ struct CapturedHandshake {
     uint64_t msg2Replay = 0;
     uint64_t msg3Replay = 0;
 
-    // Beacon frame (required for hashcat PCAP). std::vector so the struct has
-    // correct value semantics: it is stored BY VALUE in std::vector<CapturedHandshake>
-    // (session buffers), and a raw owning pointer here was shallow-copied across
-    // those copies -> use-after-free + leaks over long auto-hunt sessions.
-    std::vector<uint8_t> beaconData;
+    // Beacon frame (required for hashcat PCAP). Inline fixed buffer (slice-0244):
+    // modern 802.11n/ac/ax beacons with HT/VHT/HE/MBSSID/RNR/country IEs routinely
+    // exceed 512 B, so the old 512 B ceiling silently dropped valid beacons and the
+    // resulting pcap was rejected by hcxpcapngtool. 1024 B covers the measured modern
+    // ceiling with headroom for vendor IEs; stored inline so the struct remains POD-
+    // copyable in std::vector<CapturedHandshake> session buffers (no heap alloc, no
+    // use-after-free risk from a previously-used owning pointer).
+    static constexpr uint16_t BEACON_MAX_LEN = 1024;
+    uint8_t beaconData[BEACON_MAX_LEN] = {0};
+    uint16_t beaconLen = 0;
 
     // Signal strength
     int8_t signalStrength = 0;      ///< RSSI in dBm
 
-    bool hasBeacon() const { return !beaconData.empty(); }
+    bool hasBeacon() const { return beaconLen > 0; }
     
     /**
      * @brief Full 4-way handshake captured AND the messages belong to one exchange.
@@ -238,17 +243,31 @@ struct CapturedHandshake {
     }
     
     void reset() {
-        // Reset every field to defaults. Assigning a fresh instance frees the
-        // beacon vector and zeroes the PODs — must NOT memset(this, ...) anymore,
-        // that would clobber the std::vector's internals and leak its buffer.
+        // Now that beaconData is an inline array (no owning std::vector), a
+        // *this = CapturedHandshake() assign still works and is cheap. Keep the
+        // assign form so in-class initializers stay authoritative (e.g. the
+        // msg1Client/msg2Client/msg3Client = {0} and msg*Replay = 0).
         *this = CapturedHandshake();
     }
 
-    void setBeacon(const uint8_t* data, uint16_t len) {
-        beaconData.clear();
-        if (data && len > 0 && len <= 512) {
-            beaconData.assign(data, data + len);
+    /**
+     * @brief Store a beacon frame. Fail-loud on overflow (slice-0244 item 2).
+     *
+     * Returns false and leaves the stored beacon untouched if @p data is null,
+     * @p len is zero, or @p len exceeds BEACON_MAX_LEN. The previous behaviour
+     * silently dropped frames over 512 B, which caused modern 802.11n/ac/ax
+     * beacons (HT/VHT/HE/MBSSID/RNR IEs) to never be stored; the pcap then
+     * shipped without a beacon and WPA-SEC/hcxpcapngtool rejected the capture.
+     * Callers on the promiscuous path MUST check the return value and log the
+     * overflow so the operator learns the capture is not going to save.
+     */
+    bool setBeacon(const uint8_t* data, uint16_t len) {
+        if (!data || len == 0 || len > BEACON_MAX_LEN) {
+            return false;
         }
+        memcpy(beaconData, data, len);
+        beaconLen = len;
+        return true;
     }
 };
 
@@ -256,6 +275,11 @@ struct CapturedHandshake {
  * @brief Configuration for handshake capture
  */
 struct HandshakeCaptureConfig {
+    /// Default gap between deauth frames in a burst (ms). Exposed so the config
+    /// screen can share the number used by the `computeInDeauthWindow` clamp
+    /// annotation without a magic literal (slice-0244 item 4 follow-up).
+    static constexpr uint16_t DEAUTH_INTERVAL_DEFAULT_MS = 500;
+
     uint8_t targetBssid[6];     ///< Target AP BSSID
     char targetSsid[33];        ///< Target SSID
     uint8_t channel;            ///< Channel to monitor
@@ -273,7 +297,7 @@ struct HandshakeCaptureConfig {
         channel = 1;
         autoDeauth = true;
         deauthCount = 5;
-        deauthInterval = 500;
+        deauthInterval = DEAUTH_INTERVAL_DEFAULT_MS;
         timeoutMs = 60000;  // 60 second default timeout
         captureAllClients = true;
         memset(targetClient, 0, 6);
@@ -403,6 +427,42 @@ public:
     void clearStatusSink() { statusSink_ = nullptr; }
 
     /**
+     * @brief Pause between deauth bursts in the Auto Hunt scheduler (ms).
+     *
+     * Exposed for the clamp math in @ref computeInDeauthWindow and the config
+     * form's clamped-value annotation. 10 s is the measured window a client
+     * needs to complete a fresh 4-way after reconnecting under field load.
+     */
+    static constexpr uint32_t BURST_PAUSE_MS = 10000;
+
+    /**
+     * @brief Is the scheduler inside the deauth window of the current cycle?
+     *
+     * Pure function for unit testing (slice-0244 item 4). The deauth budget per
+     * cycle is clamped to `BURST_PAUSE_MS / 2` so the quiet half of the cycle
+     * always remains for clients to reassociate and complete the 4-way. Without
+     * the clamp, `deauthCount = 20 * deauthInterval = 500 ms = 10000 ms` equals
+     * `BURST_PAUSE_MS`, so the "pause" window collapses to zero and the attack
+     * silently degenerates into continuous deauth that prevents the handshake it
+     * is trying to capture.
+     *
+     * @param timeInBurstMs      millis within the current burst cycle
+     * @param deauthCount        operator-configured frame count per burst
+     * @param deauthIntervalMs   operator-configured gap between frames (ms)
+     * @return true while the scheduler should keep sending deauth frames
+     */
+    static bool computeInDeauthWindow(uint32_t timeInBurstMs,
+                                      uint8_t deauthCount,
+                                      uint16_t deauthIntervalMs) {
+        const uint32_t configuredBudget =
+            static_cast<uint32_t>(deauthCount) * static_cast<uint32_t>(deauthIntervalMs);
+        const uint32_t clampedBudget = BURST_PAUSE_MS / 2;
+        const uint32_t budget =
+            configuredBudget < clampedBudget ? configuredBudget : clampedBudget;
+        return timeInBurstMs < budget;
+    }
+
+    /**
      * @brief Parse EAPOL key info from packet
      */
     static EAPOLKeyInfo parseKeyInfo(uint16_t keyInfo);
@@ -425,7 +485,26 @@ public:
 private:
     HandshakeCapture();
     ~HandshakeCapture() = default;
-    
+
+    // Non-blocking start sequence (slice-0244 item 5). start() used to serialise
+    // three 100 ms delay() calls on the UI task between WiFi.disconnect, mode
+    // switch, and softAP, freezing input for ~300 ms and desynchronising the
+    // LOCKING progress bar. The sequence is now driven by update() off the
+    // phase + timer below; state_ stays at WAITING throughout, so external
+    // callers (isCapturing, screen status, event subscribers) see no new
+    // transitions. The phase advances once per update() tick after at least
+    // START_PHASE_DELAY_MS has elapsed in the current phase.
+    enum class StartPhase : uint8_t {
+        READY,                 ///< No pending start sequence; capture is running
+        PENDING_WIFI_MODE,     ///< Waiting to switch WiFi mode to AP_STA
+        PENDING_SOFTAP,        ///< Waiting to raise the hidden softAP TX endpoint
+        PENDING_PROMISCUOUS,   ///< Waiting to arm the promiscuous RX callback
+    };
+    static constexpr uint32_t START_PHASE_DELAY_MS = 100;
+    StartPhase startPhase_ = StartPhase::READY;
+    uint32_t startPhaseAtMs_ = 0;
+    void advanceStartSequence(uint32_t now);  ///< Runs on update() tick
+
     void setState(HandshakeState newState);
     void processMessage1(const uint8_t* eapolData, uint16_t eapolLen,
                          const uint8_t* frameData, uint16_t frameLen,
@@ -490,6 +569,62 @@ private:
     static constexpr uint8_t SOLICIT_MAX_ATTEMPTS = 20;    ///< ~30 s at the interval below
     static constexpr uint32_t SOLICIT_INTERVAL_MS = 1500;  ///< Between blind pairs
     static constexpr uint32_t SOLICIT_INTER_FRAME_MS = 25; ///< Proven auth->assoc gap (ADR-0138)
+
+    // In-flight M1 cache (slice-0244 item 3). Each client's M1 is stored here
+    // keyed by (client_mac, replay_counter) so a second client's M1 arriving
+    // mid-exchange does not clobber the first one's state in handshake_.msg1*
+    // before its matching M2 shows up. On M2 arrival whose pair against the
+    // live handshake_.msg1 fails, promoteInflightM1 copies the matching cached
+    // slot into handshake_ so hasM1M2Pair() can succeed. 4 slots covers the
+    // 95th-percentile parallel-client count observed on urban APs (slice-0234
+    // LAN-recon field data). Fixed inline, no heap allocation.
+    struct InflightM1Slot {
+        uint8_t client_mac[6] = {0};
+        uint64_t replay_counter = 0;
+        uint8_t data[256] = {0};
+        uint16_t len = 0;
+        uint32_t last_seen_ms = 0;
+        bool valid = false;
+    };
+    static constexpr uint8_t MAX_INFLIGHT_M1 = 4;
+    static constexpr uint32_t INFLIGHT_M1_TTL_MS = 10000;
+    InflightM1Slot inflightM1_[MAX_INFLIGHT_M1];
+    void cacheInflightM1(const uint8_t* clientMac, uint64_t replay,
+                         const uint8_t* frameData, uint16_t frameLen, uint32_t nowMs);
+    /// Returns true if a matching M1 was promoted to handshake_.
+    bool promoteInflightM1(const uint8_t* clientMac, uint64_t replay);
+
+    // Telemetry for sizing MAX_INFLIGHT_M1 from field data (slice-0244 item 3
+    // follow-up). Reset in start(), emitted on stop() when any counter is
+    // non-zero. Pure observation, no behaviour change. Remove once a reading
+    // settles the cap.
+    uint32_t inflightM1Promotions_ = 0;
+    uint32_t inflightM1EvictionsWhileValid_ = 0;
+    uint32_t inflightM1MissAfterM2_ = 0;
+
+    // Symmetric in-flight M3 cache. When M1 was missed the ANonce is taken from
+    // M3, so a second client's M3 arriving before the first client's M2 would
+    // clobber the live handshake_.msg3* slot the same way M1 was clobbered
+    // pre-slice-0244 item 3. Keyed by (client_mac, m3_replay). On M2 arrival
+    // whose pair against the live handshake_.msg3 fails, promoteInflightM3
+    // looks for a cached M3 with replay == m2_replay + 1 (ADR-0145) and the
+    // same client, and copies it into handshake_ so hasM2M3Pair() can succeed.
+    struct InflightM3Slot {
+        uint8_t client_mac[6] = {0};
+        uint64_t replay_counter = 0;
+        uint8_t data[256] = {0};
+        uint16_t len = 0;
+        uint8_t anonce[32] = {0};
+        uint32_t last_seen_ms = 0;
+        bool valid = false;
+    };
+    static constexpr uint8_t MAX_INFLIGHT_M3 = 4;
+    InflightM3Slot inflightM3_[MAX_INFLIGHT_M3];
+    void cacheInflightM3(const uint8_t* clientMac, uint64_t replay,
+                         const uint8_t* frameData, uint16_t frameLen,
+                         const uint8_t* anonce, uint32_t nowMs);
+    /// Returns true if a matching M3 (replay == m2Replay + 1, same client) was promoted.
+    bool promoteInflightM3(const uint8_t* clientMac, uint64_t m2Replay);
 
     // Discovered clients for targeted deauth
     static constexpr uint8_t MAX_DISCOVERED_CLIENTS = 8;

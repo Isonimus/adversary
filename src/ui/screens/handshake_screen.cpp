@@ -192,13 +192,13 @@ void HandshakeScreen::hide() {
     }
 
     // Release BOTH session vectors and return their capacity to the heap.
-    // Each CapturedHandshake is ~1.4KB inline (msg1-4 buffers) plus a heap
-    // beaconData vector, and these grow/realloc across an Auto Hunt session —
-    // a real DRAM/fragmentation cost if left resident. Previously only the
-    // buffer was cleared (and .clear() keeps capacity), so the display list
-    // kept the prior session's entries (stale history, count already reset)
-    // and both vectors held their high-water allocation across sessions.
-    // Swap-with-empty forces the backing storage to actually free.
+    // Each CapturedHandshake is ~2.5KB inline (msg1-4 + beacon buffers), and
+    // these grow/realloc across an Auto Hunt session, a real DRAM/fragmentation
+    // cost if left resident. Previously only the buffer was cleared (and
+    // .clear() keeps capacity), so the display list kept the prior session's
+    // entries (stale history, count already reset) and both vectors held their
+    // high-water allocation across sessions. Swap-with-empty forces the backing
+    // storage to actually free.
     std::vector<SessionHandshakeEntry>().swap(sessionHandshakeBuffer_);
     std::vector<SessionHandshakeEntry>().swap(sessionHandshakes_);
     handshakeList_.setItemCount(0);  // Reset selection + scroll to the top
@@ -1665,7 +1665,24 @@ void HandshakeScreen::drawConfig(Canvas& canvas) {
                 case 0: formatTargetValue(valueStr, sizeof(valueStr)); break;
                 case 1: snprintf(valueStr, sizeof(valueStr), "%s", autoDeauth_ ? "ON" : "OFF"); break;
                 case 2: snprintf(valueStr, sizeof(valueStr), "%s", manualQosNullStim_ ? "On" : "Off"); break;
-                case 3: snprintf(valueStr, sizeof(valueStr), "%d", deauthCount_); break;
+                case 3: {
+                    // Slice-0244 item 4 follow-up: when the operator-picked count would
+                    // make `count * interval` exceed `BURST_PAUSE_MS / 2`, the scheduler
+                    // clamps the burst budget to half the cycle so the quiet half remains
+                    // for the 4-way. Signal the clamp on the row itself so the setting
+                    // is not silently ignored (interval here is the Config default; this
+                    // screen does not expose an interval knob).
+                    const uint32_t configuredBudget =
+                        static_cast<uint32_t>(deauthCount_) *
+                        static_cast<uint32_t>(HandshakeCaptureConfig::DEAUTH_INTERVAL_DEFAULT_MS);
+                    const bool clamped = configuredBudget > HandshakeCapture::BURST_PAUSE_MS / 2;
+                    if (clamped) {
+                        snprintf(valueStr, sizeof(valueStr), "%d (clamped)", deauthCount_);
+                    } else {
+                        snprintf(valueStr, sizeof(valueStr), "%d", deauthCount_);
+                    }
+                    break;
+                }
                 case 4: snprintf(valueStr, sizeof(valueStr), "%lus", (unsigned long)timeoutSecs_); break;
             }
             ui::ConfigRow::render(c, rowY, labels[idx], valueStr);

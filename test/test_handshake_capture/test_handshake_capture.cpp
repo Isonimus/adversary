@@ -207,6 +207,117 @@ void test_captured_handshake_is_minimum_valid(void) {
     TEST_ASSERT_TRUE(hs.isMinimumValid());
 }
 
+// ==================== Beacon buffer tests (slice-0244 item 2) ====================
+//
+// Modern 802.11n/ac/ax beacons with HT/VHT/HE/MBSSID/RNR/country IEs routinely
+// exceed the old 512 B ceiling; the previous setBeacon() dropped them silently
+// and the pcap then shipped without a beacon, which WPA-SEC rejects. The new
+// setBeacon() accepts up to BEACON_MAX_LEN = 1024 B and is fail-loud on
+// overflow: it returns false, leaves the previously-stored beacon untouched,
+// and hasBeacon() stays consistent with reality. The promiscuous callsite
+// surfaces the overflow on the serial log and the rolling-status sink.
+
+void test_setBeacon_accepts_1024(void) {
+    CapturedHandshake hs;
+    hs.reset();
+
+    uint8_t buf[CapturedHandshake::BEACON_MAX_LEN];
+    for (size_t i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t)(i & 0xFF);
+
+    TEST_ASSERT_TRUE(hs.setBeacon(buf, CapturedHandshake::BEACON_MAX_LEN));
+    TEST_ASSERT_TRUE(hs.hasBeacon());
+    TEST_ASSERT_EQUAL(CapturedHandshake::BEACON_MAX_LEN, hs.beaconLen);
+    TEST_ASSERT_EQUAL_MEMORY(buf, hs.beaconData, CapturedHandshake::BEACON_MAX_LEN);
+}
+
+void test_setBeacon_rejects_1025_loud(void) {
+    CapturedHandshake hs;
+    hs.reset();
+
+    uint8_t buf[CapturedHandshake::BEACON_MAX_LEN + 1];
+    for (size_t i = 0; i < sizeof(buf); i++) buf[i] = 0xAB;
+
+    TEST_ASSERT_FALSE(hs.setBeacon(buf, CapturedHandshake::BEACON_MAX_LEN + 1));
+    TEST_ASSERT_FALSE(hs.hasBeacon());
+    TEST_ASSERT_EQUAL(0, hs.beaconLen);
+}
+
+void test_setBeacon_rejects_null(void) {
+    CapturedHandshake hs;
+    hs.reset();
+    TEST_ASSERT_FALSE(hs.setBeacon(nullptr, 100));
+    TEST_ASSERT_FALSE(hs.hasBeacon());
+}
+
+void test_setBeacon_rejects_zero_length(void) {
+    CapturedHandshake hs;
+    hs.reset();
+    uint8_t buf[4] = {0x80, 0x00, 0x01, 0x02};
+    TEST_ASSERT_FALSE(hs.setBeacon(buf, 0));
+    TEST_ASSERT_FALSE(hs.hasBeacon());
+}
+
+void test_setBeacon_preserves_previous_on_overflow(void) {
+    CapturedHandshake hs;
+    hs.reset();
+
+    // Store a valid beacon first.
+    uint8_t good[256];
+    for (size_t i = 0; i < sizeof(good); i++) good[i] = (uint8_t)(i ^ 0x55);
+    TEST_ASSERT_TRUE(hs.setBeacon(good, sizeof(good)));
+    TEST_ASSERT_TRUE(hs.hasBeacon());
+    TEST_ASSERT_EQUAL(256, hs.beaconLen);
+
+    // An overflow attempt must NOT clobber the stored good beacon (fail-loud).
+    uint8_t too_big[CapturedHandshake::BEACON_MAX_LEN + 1] = {0};
+    TEST_ASSERT_FALSE(hs.setBeacon(too_big, sizeof(too_big)));
+    TEST_ASSERT_TRUE(hs.hasBeacon());
+    TEST_ASSERT_EQUAL(256, hs.beaconLen);
+    TEST_ASSERT_EQUAL_MEMORY(good, hs.beaconData, 256);
+}
+
+// ==================== Deauth burst clamp tests (slice-0244 item 4) ====================
+//
+// computeInDeauthWindow() clamps the in-cycle deauth budget at
+// BURST_PAUSE_MS / 2 so the quiet half of each cycle is always available for
+// clients to complete the 4-way. Without the clamp, deauthCount=20 and
+// deauthInterval=500 ms give a 10 000 ms budget that fills the whole 10 000 ms
+// cycle, collapsing the pause and starving every handshake we try to catch.
+
+void test_deauth_burst_clamp_at_count_20_interval_500(void) {
+    // deauthCount=20 * deauthInterval=500 ms = 10 000 ms, equal to BURST_PAUSE_MS.
+    // Clamp must keep the deauth window at BURST_PAUSE_MS/2 = 5 000 ms.
+    const uint32_t HALF = HandshakeCapture::BURST_PAUSE_MS / 2;
+    TEST_ASSERT_TRUE (HandshakeCapture::computeInDeauthWindow(0,       20, 500));
+    TEST_ASSERT_TRUE (HandshakeCapture::computeInDeauthWindow(HALF - 1,20, 500));
+    TEST_ASSERT_FALSE(HandshakeCapture::computeInDeauthWindow(HALF,    20, 500));
+    TEST_ASSERT_FALSE(HandshakeCapture::computeInDeauthWindow(HALF + 1,20, 500));
+    TEST_ASSERT_FALSE(HandshakeCapture::computeInDeauthWindow(9999,    20, 500));
+}
+
+void test_deauth_burst_clamp_under_budget_unclamped(void) {
+    // deauthCount=5 * deauthInterval=500 ms = 2 500 ms, well under BURST_PAUSE_MS/2.
+    // The configured budget wins; clamp doesn't kick in.
+    TEST_ASSERT_TRUE (HandshakeCapture::computeInDeauthWindow(0,    5, 500));
+    TEST_ASSERT_TRUE (HandshakeCapture::computeInDeauthWindow(2499, 5, 500));
+    TEST_ASSERT_FALSE(HandshakeCapture::computeInDeauthWindow(2500, 5, 500));
+    TEST_ASSERT_FALSE(HandshakeCapture::computeInDeauthWindow(4999, 5, 500));
+}
+
+void test_deauth_burst_clamp_exact_half_budget(void) {
+    // 10 * 500 = 5 000 ms, exactly BURST_PAUSE_MS / 2. Either value is "the budget";
+    // the clamp accepts it unchanged and the window boundary is at 5 000 ms.
+    const uint32_t HALF = HandshakeCapture::BURST_PAUSE_MS / 2;
+    TEST_ASSERT_TRUE (HandshakeCapture::computeInDeauthWindow(HALF - 1, 10, 500));
+    TEST_ASSERT_FALSE(HandshakeCapture::computeInDeauthWindow(HALF,     10, 500));
+}
+
+// Items 1 (ISR publish->queue), 3 (per-exchange M1 inflight cache), and 5
+// (non-blocking start() state machine) live inside handshake_capture.cpp,
+// whose body is compiled only under #ifdef ESP32 (EventBus, WiFi, millis,
+// esp_wifi are not available natively). They are verified by the on-device
+// spot checks listed in slice-0244's Verification section.
+
 // ==================== HandshakeCaptureConfig Tests ====================
 
 void test_config_default_constructor(void) {
@@ -596,6 +707,18 @@ int main(int argc, char **argv) {
     RUN_TEST(test_captured_handshake_is_valid_rejects_divergent_m1_m2);
     RUN_TEST(test_captured_handshake_is_minimum_valid);
     
+    // Beacon buffer tests (slice-0244 item 2)
+    RUN_TEST(test_setBeacon_accepts_1024);
+    RUN_TEST(test_setBeacon_rejects_1025_loud);
+    RUN_TEST(test_setBeacon_rejects_null);
+    RUN_TEST(test_setBeacon_rejects_zero_length);
+    RUN_TEST(test_setBeacon_preserves_previous_on_overflow);
+
+    // Deauth burst clamp tests (slice-0244 item 4)
+    RUN_TEST(test_deauth_burst_clamp_at_count_20_interval_500);
+    RUN_TEST(test_deauth_burst_clamp_under_budget_unclamped);
+    RUN_TEST(test_deauth_burst_clamp_exact_half_budget);
+
     // Config tests
     RUN_TEST(test_config_default_constructor);
     RUN_TEST(test_config_set_values);

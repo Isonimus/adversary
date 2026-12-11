@@ -211,6 +211,11 @@ bool HandshakeCapture::start(const HandshakeCaptureConfig& config) {
     hasPMKID_ = false;  // Reset PMKID flag for new capture session
     pmkid_.reset();  // Clear PMKID data from previous capture
     discoveredClientCount_ = 0;  // Clear client list from previous captures
+    for (int i = 0; i < MAX_INFLIGHT_M1; ++i) inflightM1_[i] = InflightM1Slot{};
+    for (int i = 0; i < MAX_INFLIGHT_M3; ++i) inflightM3_[i] = InflightM3Slot{};
+    inflightM1Promotions_ = 0;
+    inflightM1EvictionsWhileValid_ = 0;
+    inflightM1MissAfterM2_ = 0;
     
     // Copy target info to handshake
     memcpy(handshake_.apBssid, config_.targetBssid, 6);
@@ -234,35 +239,16 @@ bool HandshakeCapture::start(const HandshakeCaptureConfig& config) {
               discoveredClientCount_);
     }
     
-    // Disconnect and reset WiFi
+    // Non-blocking start sequence (slice-0244 item 5). Previously three 100 ms
+    // delay() calls here froze the UI task for ~300 ms per Auto Hunt target and
+    // desynchronised the LOCKING progress bar; the mode + softAP + promiscuous
+    // steps now run in advanceStartSequence() off the update() tick instead.
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
-    delay(100);
-    
-    // Use AP+STA mode - required for deauth transmission
-    WiFi.mode(WIFI_AP_STA);
-    delay(100);
+    startPhase_ = StartPhase::PENDING_WIFI_MODE;
+    startPhaseAtMs_ = millis();
 
-    // The mode cycle above re-inits the WiFi stack, resetting the country to the
-    // 1-11 default; re-apply the full 1-14 domain so a ch12-14 target softAP and
-    // channel set below don't fail with ESP_ERR_INVALID_ARG.
-    wifi_utils::applyFullChannelRegulatory();
-
-    // Start hidden soft AP on target channel (required for raw frame TX)
-    WiFi.softAP("adversary_hs", nullptr, config_.channel, 1);  // Hidden AP
-    delay(100);
-    
-    // Set channel explicitly
-    wifi_utils::setChannel(config_.channel);
-    
-    // Set static instance for callback
-    s_instance_ = this;
-    
-    // Enable promiscuous mode with all frames filter (need data for EAPOL)
-    auto filter = wifi_utils::allFrameFilter();
-    wifi_utils::enablePromiscuous(promiscuousCallback, &filter);
-    
-    LOG_I("HS", "Started on channel %d, target: %02X:%02X:%02X:%02X:%02X:%02X",
+    LOG_I("HS", "Start requested on channel %d, target: %02X:%02X:%02X:%02X:%02X:%02X",
           config_.channel,
           config_.targetBssid[0], config_.targetBssid[1], config_.targetBssid[2],
           config_.targetBssid[3], config_.targetBssid[4], config_.targetBssid[5]);
@@ -310,16 +296,87 @@ void HandshakeCapture::stop() {
     // itself.
 
     LOG_I("HS", "Stopped");
+
+    // Slice-0244 item 3 follow-up telemetry: field reading for sizing
+    // MAX_INFLIGHT_M1. Emitted only when any counter moved this session so
+    // quiet sessions do not pollute the serial log.
+    if (inflightM1Promotions_ || inflightM1EvictionsWhileValid_ || inflightM1MissAfterM2_) {
+        LOG_I("HS", "InflightM1 stats: promotions=%u evictions_while_valid=%u miss_after_m2=%u",
+              static_cast<unsigned>(inflightM1Promotions_),
+              static_cast<unsigned>(inflightM1EvictionsWhileValid_),
+              static_cast<unsigned>(inflightM1MissAfterM2_));
+    }
 #endif
+
+    // Abort any in-flight non-blocking start sequence (slice-0244 item 5);
+    // the next start() will arm it again from scratch.
+    startPhase_ = StartPhase::READY;
+    startPhaseAtMs_ = 0;
 
     setState(HandshakeState::IDLE);
 }
 
+#ifdef ESP32
+void HandshakeCapture::advanceStartSequence(uint32_t now) {
+    // Non-blocking equivalent of the old delay(100) x3 sequence in start()
+    // (slice-0244 item 5). Each phase waits START_PHASE_DELAY_MS wall-clock,
+    // then runs one short-lived WiFi stack step. No phase blocks the UI task
+    // for more than the step's own synchronous cost (measured << 20 ms per
+    // step; well under the frame budget).
+    if (now - startPhaseAtMs_ < START_PHASE_DELAY_MS) return;
+
+    switch (startPhase_) {
+        case StartPhase::PENDING_WIFI_MODE: {
+            // Use AP+STA mode - required for deauth transmission.
+            WiFi.mode(WIFI_AP_STA);
+            // The mode cycle re-inits the WiFi stack, resetting the country to
+            // the 1-11 default; re-apply the full 1-14 domain so ch12-14 AP
+            // targets and the channel set below don't fail with ESP_ERR_INVALID_ARG.
+            wifi_utils::applyFullChannelRegulatory();
+            startPhase_ = StartPhase::PENDING_SOFTAP;
+            startPhaseAtMs_ = now;
+            break;
+        }
+        case StartPhase::PENDING_SOFTAP: {
+            // Hidden softAP on the target channel: required for raw frame TX.
+            WiFi.softAP("adversary_hs", nullptr, config_.channel, 1);
+            startPhase_ = StartPhase::PENDING_PROMISCUOUS;
+            startPhaseAtMs_ = now;
+            break;
+        }
+        case StartPhase::PENDING_PROMISCUOUS: {
+            wifi_utils::setChannel(config_.channel);
+            s_instance_ = this;
+            auto filter = wifi_utils::allFrameFilter();
+            wifi_utils::enablePromiscuous(promiscuousCallback, &filter);
+            LOG_I("HS", "Promiscuous armed; capture live");
+            startPhase_ = StartPhase::READY;
+            startPhaseAtMs_ = 0;
+            break;
+        }
+        case StartPhase::READY:
+            // Unreachable: the caller guards on startPhase_ != READY.
+            break;
+    }
+}
+#endif
+
 void HandshakeCapture::update() {
     if (!isCapturing()) return;
-    
+
+#ifdef ESP32
+    // Drive the non-blocking start sequence before anything else (slice-0244
+    // item 5). While a phase is pending there is no promiscuous callback armed
+    // yet, so none of the capture-mode logic below (timeout, solicitation,
+    // deauth scheduler) is meaningful.
+    if (startPhase_ != StartPhase::READY) {
+        advanceStartSequence(millis());
+        return;
+    }
+#endif
+
     checkTimeout();
-    
+
 #ifdef ESP32
     uint32_t now = millis();
 
@@ -358,7 +415,7 @@ void HandshakeCapture::update() {
             memcpy(event.payload.handshake.bssid, handshake_.apBssid, 6);
             event.payload.handshake.channel = handshake_.channel;
             event.payload.handshake.type = 0;  // 4WAY
-            EventBus::getInstance().publish(event);
+            EventBus::getInstance().queue(event);
             
             return;
         } else {
@@ -380,7 +437,7 @@ void HandshakeCapture::update() {
             memcpy(event.payload.handshake.bssid, handshake_.apBssid, 6);
             event.payload.handshake.channel = handshake_.channel;
             event.payload.handshake.type = 0;  // 4WAY
-            EventBus::getInstance().publish(event);
+            EventBus::getInstance().queue(event);
             
             return;
         }
@@ -400,17 +457,17 @@ void HandshakeCapture::update() {
         // Adjust timing to account for pre-deauth delay
         uint32_t timeSinceDeauthStart = timeSinceStart - PRE_DEAUTH_DELAY_MS;
         
-        // Burst pattern: send deauthCount deauths quickly, then wait 10 seconds
-        // This gives clients time to reconnect and complete the handshake
-        static const uint32_t BURST_PAUSE_MS = 10000;  // 10 seconds between bursts
-        
+        // Burst pattern: send deauthCount * deauthInterval ms of deauths, then
+        // wait the rest of BURST_PAUSE_MS so clients can complete the 4-way.
+        // The budget is clamped at BURST_PAUSE_MS / 2 (slice-0244 item 4) so
+        // deauthCount=20 * deauthInterval=500 ms can't collapse the quiet half
+        // of the cycle and starve every handshake we're trying to catch.
         [[maybe_unused]] uint32_t burstCycle = timeSinceDeauthStart / BURST_PAUSE_MS;
         uint32_t timeInBurst = timeSinceDeauthStart % BURST_PAUSE_MS;
-        
-        // Only send during first 2.5 seconds of each burst cycle
-        // This means: deauth for 2.5s, then wait 7.5s for handshake
-        bool inDeauthWindow = (timeInBurst < (config_.deauthCount * config_.deauthInterval));
-        
+
+        bool inDeauthWindow = computeInDeauthWindow(
+            timeInBurst, config_.deauthCount, config_.deauthInterval);
+
         if (inDeauthWindow && (now - lastDeauthTime_ >= config_.deauthInterval)) {
             sendDeauth();  // Sends both deauth + disassoc for max effectiveness
             lastDeauthTime_ = now;
@@ -564,7 +621,7 @@ void HandshakeCapture::setState(HandshakeState newState) {
     event.payload.attack.attackType = static_cast<uint8_t>(AttackTypeId::HANDSHAKE);
     event.payload.attack.oldState = static_cast<int>(oldState);
     event.payload.attack.newState = static_cast<int>(newState);
-    EventBus::getInstance().publish(event);
+    EventBus::getInstance().queue(event);
     
 #ifdef ESP32
     LOG_I("HS", "State: %s", getStateString(newState));
@@ -591,6 +648,33 @@ void HandshakeCapture::processMessage1(const uint8_t* eapolData, uint16_t eapolL
 
     // Extract ANonce (32 bytes at offset 17 in EAPOL-Key)
     const uint8_t* keyFrame = eapolData + 4;  // Skip EAPOL header
+    const uint64_t replay = readReplayCounter(eapolData);
+
+    // Slice-0244 item 3: cache this M1 in the per-(client, replay) inflight
+    // ring so a different client's M1 arriving next doesn't evict ours before
+    // our M2 lands. This runs ALWAYS, even when the live handshake_ slot is
+    // written below, so a late-arriving M2 can still recover by promotion.
+    cacheInflightM1(clientMac, replay, frameData, frameLen, millis());
+
+    // Don't clobber a live, pending M1 from a DIFFERENT client that may still
+    // be waiting for its M2 (slice-0244 item 3). The ring above preserves this
+    // new M1; the live slot keeps the older one so hasM1M2Pair() can still
+    // succeed when the stashed client's M2 arrives first.
+    const bool liveSlotFree = !handshake_.hasMsg1 || handshake_.hasMsg2;
+    const bool sameClient =
+        handshake_.hasMsg1 &&
+        memcmp(handshake_.msg1Client, clientMac, 6) == 0 &&
+        handshake_.msg1Replay == replay;
+    if (!liveSlotFree && !sameClient) {
+        updateCaptureState();
+        EventData eapolEvt(EventType::EAPOL_CAPTURED);
+        memcpy(eapolEvt.payload.handshake.bssid, config_.targetBssid, 6);
+        eapolEvt.payload.handshake.channel = config_.channel;
+        eapolEvt.payload.handshake.type = 0;
+        EventBus::getInstance().queue(eapolEvt);
+        return;
+    }
+
     memcpy(handshake_.anonce, keyFrame + 13, 32);  // Nonce offset in key frame
 
     // Save FULL 802.11 frame (not just EAPOL) for WPA-SEC/hashcat compatibility
@@ -601,7 +685,7 @@ void HandshakeCapture::processMessage1(const uint8_t* eapolData, uint16_t eapolL
 
     // Record station + replay counter so M1 can be paired with M2 (ADR-0145).
     memcpy(handshake_.msg1Client, clientMac, 6);
-    handshake_.msg1Replay = readReplayCounter(eapolData);
+    handshake_.msg1Replay = replay;
     
     // Key descriptor version
     uint16_t keyInfo = (keyFrame[1] << 8) | keyFrame[2];
@@ -624,7 +708,7 @@ void HandshakeCapture::processMessage1(const uint8_t* eapolData, uint16_t eapolL
     memcpy(eapolEvt.payload.handshake.bssid, config_.targetBssid, 6);
     eapolEvt.payload.handshake.channel = config_.channel;
     eapolEvt.payload.handshake.type = 0; // 4WAY
-    EventBus::getInstance().publish(eapolEvt);
+    EventBus::getInstance().queue(eapolEvt);
 }
 
 void HandshakeCapture::processMessage2(const uint8_t* eapolData, uint16_t eapolLen,
@@ -649,6 +733,29 @@ void HandshakeCapture::processMessage2(const uint8_t* eapolData, uint16_t eapolL
     memcpy(handshake_.msg2Client, clientMac, 6);
     handshake_.msg2Replay = readReplayCounter(eapolData);
 
+    // Slice-0244 item 3: if the live M1 slot is for a different client/replay
+    // than this M2 (e.g. another client raced in between A's M1 and A's M2),
+    // try to promote this client's cached M1 from the inflight ring so
+    // hasM1M2Pair() can succeed. On miss the pair check will fail as before.
+    const bool liveM1Matches =
+        handshake_.hasMsg1 &&
+        memcmp(handshake_.msg1Client, clientMac, 6) == 0 &&
+        handshake_.msg1Replay == handshake_.msg2Replay;
+    if (!liveM1Matches) {
+        promoteInflightM1(clientMac, handshake_.msg2Replay);
+    }
+
+    // Symmetric M3 promotion: when the live M3 slot is for a different client
+    // or carries a replay that doesn't satisfy hasM2M3Pair(), try to promote a
+    // cached M3 with replay == m2Replay + 1 (ADR-0145) for the same client.
+    const bool liveM3Matches =
+        handshake_.hasMsg3 &&
+        memcmp(handshake_.msg3Client, clientMac, 6) == 0 &&
+        handshake_.msg3Replay == handshake_.msg2Replay + 1;
+    if (!liveM3Matches) {
+        promoteInflightM3(clientMac, handshake_.msg2Replay);
+    }
+
     // Rolling-status emit (ADR-0164 #8): "EAPOL M2 seen", prio 3. Serial parity:
     // the LOG_D("EAPOL %s from...") trace in processEAPOL covers each message.
     emitStatus("EAPOL M2 seen", ui::STATUS_PRIO_MED);
@@ -661,7 +768,7 @@ void HandshakeCapture::processMessage2(const uint8_t* eapolData, uint16_t eapolL
     memcpy(eapolEvt.payload.handshake.bssid, config_.targetBssid, 6);
     eapolEvt.payload.handshake.channel = config_.channel;
     eapolEvt.payload.handshake.type = 0; // 4WAY
-    EventBus::getInstance().publish(eapolEvt);
+    EventBus::getInstance().queue(eapolEvt);
 }
 
 void HandshakeCapture::processMessage3(const uint8_t* eapolData, uint16_t eapolLen,
@@ -671,6 +778,30 @@ void HandshakeCapture::processMessage3(const uint8_t* eapolData, uint16_t eapolL
 
     // MSG3 also contains ANonce - extract it if we don't have MSG1
     const uint8_t* keyFrame = eapolData + 4;
+    const uint64_t replay = readReplayCounter(eapolData);
+
+    // M3 inflight cache follow-up to slice-0244 item 3: always cache this M3
+    // in the per-(client, replay) ring so another client's M3 cannot evict the
+    // live slot before the matching M2 lands. ANonce is stored alongside so
+    // promotion can restore it when M1 was missed.
+    cacheInflightM3(clientMac, replay, frameData, frameLen, keyFrame + 13, millis());
+
+    // Don't clobber a live, pending M3 from a DIFFERENT client that may still
+    // be waiting for its M2. Mirrors the M1 guard shipped in slice-0244 item 3.
+    const bool liveSlotFree = !handshake_.hasMsg3 || handshake_.hasMsg2;
+    const bool sameClient =
+        handshake_.hasMsg3 &&
+        memcmp(handshake_.msg3Client, clientMac, 6) == 0 &&
+        handshake_.msg3Replay == replay;
+    if (!liveSlotFree && !sameClient) {
+        updateCaptureState();
+        EventData eapolEvt(EventType::EAPOL_CAPTURED);
+        memcpy(eapolEvt.payload.handshake.bssid, config_.targetBssid, 6);
+        eapolEvt.payload.handshake.channel = config_.channel;
+        eapolEvt.payload.handshake.type = 0;
+        EventBus::getInstance().queue(eapolEvt);
+        return;
+    }
 
     // If we don't have MSG1 yet, get ANonce from MSG3
     if (!handshake_.hasMsg1) {
@@ -685,7 +816,7 @@ void HandshakeCapture::processMessage3(const uint8_t* eapolData, uint16_t eapolL
 
     // Record station + replay counter so M3 can pair with M2 when M1 was missed (ADR-0145).
     memcpy(handshake_.msg3Client, clientMac, 6);
-    handshake_.msg3Replay = readReplayCounter(eapolData);
+    handshake_.msg3Replay = replay;
 
     // Rolling-status emit (ADR-0164 #9): "EAPOL M3 seen", prio 3.
     emitStatus("EAPOL M3 seen", ui::STATUS_PRIO_MED);
@@ -698,7 +829,7 @@ void HandshakeCapture::processMessage3(const uint8_t* eapolData, uint16_t eapolL
     memcpy(eapolEvt.payload.handshake.bssid, config_.targetBssid, 6);
     eapolEvt.payload.handshake.channel = config_.channel;
     eapolEvt.payload.handshake.type = 0; // 4WAY
-    EventBus::getInstance().publish(eapolEvt);
+    EventBus::getInstance().queue(eapolEvt);
 }
 
 void HandshakeCapture::processMessage4(const uint8_t* eapolData, uint16_t eapolLen,
@@ -723,7 +854,7 @@ void HandshakeCapture::processMessage4(const uint8_t* eapolData, uint16_t eapolL
     memcpy(eapolEvt.payload.handshake.bssid, config_.targetBssid, 6);
     eapolEvt.payload.handshake.channel = config_.channel;
     eapolEvt.payload.handshake.type = 0; // 4WAY
-    EventBus::getInstance().publish(eapolEvt);
+    EventBus::getInstance().queue(eapolEvt);
 }
 
 void HandshakeCapture::updateCaptureState() {
@@ -754,7 +885,7 @@ void HandshakeCapture::updateCaptureState() {
         memcpy(event.payload.handshake.bssid, handshake_.apBssid, 6);
         event.payload.handshake.channel = handshake_.channel;
         event.payload.handshake.type = 0;  // 4WAY
-        EventBus::getInstance().publish(event);
+        EventBus::getInstance().queue(event);
         
         return;
     }
@@ -811,8 +942,21 @@ void HandshakeCapture::promiscuousCallback(void* buf, wifi_promiscuous_pkt_type_
             if (memcmp(bssid, s_instance_->config_.targetBssid, 6) == 0) {
                 // Capture beacon if we don't have one yet
                 if (!s_instance_->handshake_.hasBeacon()) {
-                    s_instance_->handshake_.setBeacon(payload, len);
-                    LOG_D("HS", "Captured beacon frame (%d bytes)", len);
+                    if (s_instance_->handshake_.setBeacon(payload, len)) {
+                        LOG_D("HS", "Captured beacon frame (%d bytes)", len);
+                    } else {
+                        // Fail-loud (slice-0244 item 2): a beacon that exceeds
+                        // BEACON_MAX_LEN (modern 11n/ac/ax with heavy IEs) must NOT
+                        // silently leave the capture without a beacon — the operator
+                        // would see "Saved" and only learn later from WPA-SEC that the
+                        // pcap is unusable. Surface it on the serial log and the
+                        // rolling-status sink.
+                        LOG_W("HS", "Beacon overflow: %u B > %u B max (frame dropped)",
+                              (unsigned)len,
+                              (unsigned)CapturedHandshake::BEACON_MAX_LEN);
+                        s_instance_->emitStatus("Beacon too large (dropped)",
+                                                ui::STATUS_PRIO_MED);
+                    }
                 }
             }
         }
@@ -864,6 +1008,136 @@ void HandshakeCapture::sendDeauth() {
         emitStatus(buf, ui::STATUS_PRIO_LOW);
     }
 #endif
+}
+
+void HandshakeCapture::cacheInflightM1(const uint8_t* clientMac, uint64_t replay,
+                                        const uint8_t* frameData, uint16_t frameLen,
+                                        uint32_t nowMs) {
+    // Slice-0244 item 3: cache per-(client, replay) M1 so a second client's M1
+    // doesn't evict the first client's state before its M2 lands. Lookup by
+    // (mac, replay); on miss, take an invalid slot, else evict the oldest.
+    const uint16_t copyLen =
+        frameLen < sizeof(inflightM1_[0].data) ? frameLen : sizeof(inflightM1_[0].data);
+
+    int targetIdx = -1;
+    int oldestIdx = 0;
+    for (int i = 0; i < MAX_INFLIGHT_M1; ++i) {
+        const InflightM1Slot& s = inflightM1_[i];
+        if (s.valid && s.replay_counter == replay &&
+            memcmp(s.client_mac, clientMac, 6) == 0) {
+            targetIdx = i;
+            break;
+        }
+        if (!inflightM1_[i].valid) {
+            if (targetIdx < 0) targetIdx = i;
+        } else if (inflightM1_[i].last_seen_ms < inflightM1_[oldestIdx].last_seen_ms) {
+            oldestIdx = i;
+        }
+    }
+    if (targetIdx < 0) targetIdx = oldestIdx;
+
+    InflightM1Slot& slot = inflightM1_[targetIdx];
+    // Count an eviction-while-valid when we are about to overwrite a different
+    // valid slot (not the same-(mac, replay) refresh path that hit targetIdx
+    // via the equality branch, which does not increment).
+    if (slot.valid &&
+        !(slot.replay_counter == replay &&
+          memcmp(slot.client_mac, clientMac, 6) == 0)) {
+        ++inflightM1EvictionsWhileValid_;
+    }
+    memcpy(slot.client_mac, clientMac, 6);
+    slot.replay_counter = replay;
+    memcpy(slot.data, frameData, copyLen);
+    slot.len = copyLen;
+    slot.last_seen_ms = nowMs;
+    slot.valid = true;
+}
+
+bool HandshakeCapture::promoteInflightM1(const uint8_t* clientMac, uint64_t replay) {
+    for (int i = 0; i < MAX_INFLIGHT_M1; ++i) {
+        InflightM1Slot& s = inflightM1_[i];
+        if (!s.valid) continue;
+        if (s.replay_counter != replay) continue;
+        if (memcmp(s.client_mac, clientMac, 6) != 0) continue;
+
+        // Copy this cached M1 into the live handshake_ slot so hasM1M2Pair()
+        // will accept this exchange when the caller's M2 bytes land next.
+        const uint16_t copyLen =
+            s.len < sizeof(handshake_.msg1Data) ? s.len : sizeof(handshake_.msg1Data);
+        memcpy(handshake_.msg1Data, s.data, copyLen);
+        handshake_.msg1Len = copyLen;
+        handshake_.hasMsg1 = true;
+        memcpy(handshake_.msg1Client, s.client_mac, 6);
+        handshake_.msg1Replay = s.replay_counter;
+        s.valid = false;
+        ++inflightM1Promotions_;
+        return true;
+    }
+    ++inflightM1MissAfterM2_;
+    return false;
+}
+
+void HandshakeCapture::cacheInflightM3(const uint8_t* clientMac, uint64_t replay,
+                                        const uint8_t* frameData, uint16_t frameLen,
+                                        const uint8_t* anonce, uint32_t nowMs) {
+    // Follow-up to slice-0244 item 3: cache per-(client, replay) M3 symmetric
+    // to the M1 ring. LRU eviction, same shape as cacheInflightM1.
+    const uint16_t copyLen =
+        frameLen < sizeof(inflightM3_[0].data) ? frameLen : sizeof(inflightM3_[0].data);
+
+    int targetIdx = -1;
+    int oldestIdx = 0;
+    for (int i = 0; i < MAX_INFLIGHT_M3; ++i) {
+        const InflightM3Slot& s = inflightM3_[i];
+        if (s.valid && s.replay_counter == replay &&
+            memcmp(s.client_mac, clientMac, 6) == 0) {
+            targetIdx = i;
+            break;
+        }
+        if (!inflightM3_[i].valid) {
+            if (targetIdx < 0) targetIdx = i;
+        } else if (inflightM3_[i].last_seen_ms < inflightM3_[oldestIdx].last_seen_ms) {
+            oldestIdx = i;
+        }
+    }
+    if (targetIdx < 0) targetIdx = oldestIdx;
+
+    InflightM3Slot& slot = inflightM3_[targetIdx];
+    memcpy(slot.client_mac, clientMac, 6);
+    slot.replay_counter = replay;
+    memcpy(slot.data, frameData, copyLen);
+    slot.len = copyLen;
+    memcpy(slot.anonce, anonce, 32);
+    slot.last_seen_ms = nowMs;
+    slot.valid = true;
+}
+
+bool HandshakeCapture::promoteInflightM3(const uint8_t* clientMac, uint64_t m2Replay) {
+    // M3's replay counter is M2's + 1 within one exchange (ADR-0145, see
+    // hasM2M3Pair). Look up by (client, m2Replay + 1).
+    const uint64_t targetReplay = m2Replay + 1;
+    for (int i = 0; i < MAX_INFLIGHT_M3; ++i) {
+        InflightM3Slot& s = inflightM3_[i];
+        if (!s.valid) continue;
+        if (s.replay_counter != targetReplay) continue;
+        if (memcmp(s.client_mac, clientMac, 6) != 0) continue;
+
+        const uint16_t copyLen =
+            s.len < sizeof(handshake_.msg3Data) ? s.len : sizeof(handshake_.msg3Data);
+        memcpy(handshake_.msg3Data, s.data, copyLen);
+        handshake_.msg3Len = copyLen;
+        handshake_.hasMsg3 = true;
+        memcpy(handshake_.msg3Client, s.client_mac, 6);
+        handshake_.msg3Replay = s.replay_counter;
+        // Restore ANonce from M3 when M1 was missed, mirroring the inline path
+        // in processMessage3.
+        if (!handshake_.hasMsg1) {
+            memcpy(handshake_.anonce, s.anonce, 32);
+        }
+        s.valid = false;
+        return true;
+    }
+    return false;
 }
 
 void HandshakeCapture::addDiscoveredClient(const uint8_t* clientMac) {
@@ -960,7 +1234,7 @@ void HandshakeCapture::recordPmkid(const uint8_t* pmkid, const uint8_t* clientMa
     memcpy(pmkidEvt.payload.handshake.bssid, pmkid_.bssid, 6);
     pmkidEvt.payload.handshake.channel = handshake_.channel;
     pmkidEvt.payload.handshake.type = 1; // PMKID
-    EventBus::getInstance().publish(pmkidEvt);
+    EventBus::getInstance().queue(pmkidEvt);
 }
 
 #ifdef ESP32
