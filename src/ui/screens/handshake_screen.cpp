@@ -1895,18 +1895,12 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
     
     canvas.setTextColor(theme::TEXT_SECONDARY());
     canvas.setCursor(4, y);
-    // Compact per-reason skip split so the operator can tell "hunt almost done"
-    // (big cap/wl) from "backed off everywhere" (big back) from "PMF-blocked"
-    // (big pmf). Zero terms are elided; "Skip: 0" renders when all are zero.
-    char skipBuf[48];
-    int n = snprintf(skipBuf, sizeof(skipBuf), "Skip:");
-    if (skippedCaptured_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %lucap", skippedCaptured_);
-    if (skippedWhitelist_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %luwl", skippedWhitelist_);
-    if (skippedOpen_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %luopen", skippedOpen_);
-    if (skippedBackoff_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %luback", skippedBackoff_);
-    if (skippedPmf_ > 0) n += snprintf(skipBuf + n, sizeof(skipBuf) - n, " %lupmf", skippedPmf_);
-    if (n == 5) snprintf(skipBuf + n, sizeof(skipBuf) - n, " 0");  // all zero -> "Skip: 0"
-    canvas.printf("Nets: %lu | %s", networksScanned_, skipBuf);
+    // Live status line shows the total only: the per-reason counters stay as
+    // members so the timeout-hint path and logs can consult them, but a dense
+    // breakdown on the little screen on the go is noise, not signal.
+    const uint32_t skippedTotal = skippedCaptured_ + skippedWhitelist_ +
+                                  skippedOpen_ + skippedBackoff_ + skippedPmf_;
+    canvas.printf("Networks: %lu | Skipped: %lu", networksScanned_, skippedTotal);
 }
 
 
