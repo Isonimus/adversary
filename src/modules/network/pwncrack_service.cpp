@@ -11,6 +11,7 @@
 #include <vector>
 #include "pwncrack_response.h"
 #include "pwncrack_potfile.h"
+#include "pwncrack_breaker.h"
 #include "../storage/settings_manager.h"
 #include "../storage/capture_registry.h"
 #include "tls_upload.h"
@@ -58,6 +59,42 @@ WpaSecStatus PwncrackService::getStatus(const char* ssid) const {
 }
 
 UploadResult PwncrackService::uploadHandshake(const char* filepath, const char* ssidArg, bool quiet) {
+#ifdef ESP32
+    const uint32_t now = static_cast<uint32_t>(millis());
+    if (pwncrack_breaker::isBreakerOpen(now, breakerUntilMs_)) {
+        if (!quiet) showToast("pwncrack: service down, skipped");
+        LOG_D("PWNCRACK", "breaker open (until %lu, now %lu), skipping %s",
+              (unsigned long)breakerUntilMs_, (unsigned long)now, filepath ? filepath : "");
+        return UploadResult::failed("service down");
+    }
+
+    UploadResult result = tryUploadHandshake(filepath, ssidArg, quiet);
+
+    // A success (or an already-uploaded reply from the server) resets the
+    // breaker: the service answered, that's the signal we care about.
+    if (result.outcome == UploadOutcome::Sent ||
+        result.outcome == UploadOutcome::AlreadyUploaded) {
+        consecutiveFailures_ = 0;
+        breakerUntilMs_ = 0;
+    } else if (result.outcome == UploadOutcome::Failed &&
+               pwncrack_breaker::isServiceHealthFailure(result.reason)) {
+        if (++consecutiveFailures_ >= pwncrack_breaker::kFailureThreshold) {
+            breakerUntilMs_ = now + pwncrack_breaker::kCooldownMs;
+            LOG_W("PWNCRACK",
+                  "breaker tripped after %u consecutive failures, cooldown %lus",
+                  (unsigned)consecutiveFailures_,
+                  (unsigned long)(pwncrack_breaker::kCooldownMs / 1000UL));
+        }
+    }
+    // Local failures (no wifi, low heap, bad file, ...) do not touch state.
+    return result;
+#else
+    (void)filepath; (void)ssidArg; (void)quiet;
+    return UploadResult::failed("not supported");
+#endif
+}
+
+UploadResult PwncrackService::tryUploadHandshake(const char* filepath, const char* ssidArg, bool quiet) {
 #ifdef ESP32
     if (!hasApiKey()) {
         showErrorToast("No pwncrack key");

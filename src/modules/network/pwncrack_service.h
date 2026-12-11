@@ -71,6 +71,17 @@ private:
 
     static constexpr const char* PWNCRACK_HOST = "pwncrack.org";
     static constexpr int PWNCRACK_PORT = 443;
+
+    /// Real upload path; `uploadHandshake` wraps it with the breaker (@see
+    /// pwncrack_breaker.h). Private so the breaker contract is the only
+    /// supported entry.
+    UploadResult tryUploadHandshake(const char* filepath, const char* ssid, bool quiet);
+
+    // Consecutive-failure circuit breaker state (@see pwncrack_breaker.h).
+    // Reset on success/already-uploaded; bumped only on service-health
+    // failures; local failures (no wifi, low heap, ...) do not touch either.
+    uint8_t consecutiveFailures_ = 0;
+    uint32_t breakerUntilMs_ = 0;  ///< millis() deadline; 0 = breaker open
 };
 
 // =============================================================================
