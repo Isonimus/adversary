@@ -270,6 +270,9 @@ bool HandshakeCapture::start(const HandshakeCaptureConfig& config) {
     solicitAttempts_ = 0;
     solicitLastMs_ = 0;
     solicitExhausted_ = false;
+    solicitAuthPending_ = false;
+    solicitAuthSentMs_ = 0;
+    solicitAuthTxOk_ = false;
 
     setState(HandshakeState::WAITING);
 
@@ -1252,37 +1255,55 @@ void HandshakeCapture::updateSolicitation(uint32_t now) {
         return;
     }
 
+    uint8_t frame[utils::SOLICIT_FRAME_BUF_LEN];
+    const uint8_t* src = utils::defaultSolicitStaMac();
+
+    // Second tick of an in-flight pair: the auth went out one or more ticks
+    // ago; send the assoc once the measured auth->assoc gap has elapsed.
+    if (solicitAuthPending_) {
+        if (now - solicitAuthSentMs_ < SOLICIT_INTER_FRAME_MS) return;
+
+        const uint16_t assocLen = utils::buildAssocRequest(frame, sizeof(frame),
+                                                           config_.targetBssid, src,
+                                                           config_.targetSsid);
+        if (assocLen == 0) {
+            LOG_E("HS", "Solicit assoc build failed");
+            solicitAuthPending_ = false;
+            return;
+        }
+        const TxResult assocTx = RawWiFi::transmit(WiFiInterface::AP, frame, assocLen, false);
+        solicitAuthPending_ = false;
+
+        if (!solicitAuthTxOk_ || !assocTx.success) {
+            LOG_W("HS", "Solicit TX attempt %u/%u: auth ok=%d assoc ok=%d",
+                  (unsigned)solicitAttempts_, (unsigned)SOLICIT_MAX_ATTEMPTS,
+                  solicitAuthTxOk_, assocTx.success);
+        } else {
+            LOG_I("HS", "Solicit PMKID attempt %u/%u sent",
+                  (unsigned)solicitAttempts_, (unsigned)SOLICIT_MAX_ATTEMPTS);
+            // Rolling-status emit (ADR-0164 #5): "PMKID solicit sent", prio 3.
+            // Serial parity: covered by the LOG_I above.
+            emitStatus("PMKID solicit sent", ui::STATUS_PRIO_MED);
+        }
+        return;
+    }
+
+    // Ready tick: start a new pair once the inter-attempt interval has elapsed.
     if (now - solicitLastMs_ < SOLICIT_INTERVAL_MS) return;
     solicitLastMs_ = now;
     ++solicitAttempts_;  // count before sending so a wedged send still advances the bound
-
-    uint8_t frame[utils::SOLICIT_FRAME_BUF_LEN];
-    const uint8_t* src = utils::defaultSolicitStaMac();
 
     const uint16_t authLen =
         utils::buildAuthRequest(frame, sizeof(frame), config_.targetBssid, src);
     if (authLen == 0) { LOG_E("HS", "Solicit auth build failed"); return; }
     const TxResult authTx = RawWiFi::transmit(WiFiInterface::AP, frame, authLen, false);
 
-    delay(SOLICIT_INTER_FRAME_MS);  // measured auth->assoc gap that drew M1 (ADR-0138)
-
-    const uint16_t assocLen = utils::buildAssocRequest(frame, sizeof(frame),
-                                                       config_.targetBssid, src,
-                                                       config_.targetSsid);
-    if (assocLen == 0) { LOG_E("HS", "Solicit assoc build failed"); return; }
-    const TxResult assocTx = RawWiFi::transmit(WiFiInterface::AP, frame, assocLen, false);
-
-    if (!authTx.success || !assocTx.success) {
-        LOG_W("HS", "Solicit TX attempt %u/%u: auth ok=%d assoc ok=%d",
-              (unsigned)solicitAttempts_, (unsigned)SOLICIT_MAX_ATTEMPTS,
-              authTx.success, assocTx.success);
-    } else {
-        LOG_I("HS", "Solicit PMKID attempt %u/%u sent",
-              (unsigned)solicitAttempts_, (unsigned)SOLICIT_MAX_ATTEMPTS);
-        // Rolling-status emit (ADR-0164 #5): "PMKID solicit sent", prio 3.
-        // Serial parity: covered by the LOG_I above.
-        emitStatus("PMKID solicit sent", ui::STATUS_PRIO_MED);
-    }
+    // Latch auth outcome + send time; the next tick will send the assoc once
+    // SOLICIT_INTER_FRAME_MS has elapsed, matching the measured gap that
+    // drew M1 (ADR-0138) without a delay() on the UI task.
+    solicitAuthTxOk_ = authTx.success;
+    solicitAuthSentMs_ = now;
+    solicitAuthPending_ = true;
 }
 #endif
 

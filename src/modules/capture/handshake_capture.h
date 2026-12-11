@@ -565,6 +565,18 @@ private:
     uint8_t solicitAttempts_ = 0;
     uint32_t solicitLastMs_ = 0;
     bool solicitExhausted_ = false;
+    // Two-tick pair scheduler: the previous updateSolicitation() sent the
+    // auth frame, delay(25)'d to honour the measured auth->assoc gap, and
+    // sent the assoc on the same call. On the main loop this stalled the UI
+    // task 25 ms every 1500 ms for up to 20 attempts (~500 ms over a 30 s
+    // capture), the exact shape that made ESC feel laggy. Split into:
+    //   READY tick  -> send auth, stamp solicitAuthSentMs_, pending=true
+    //   PENDING tick -> wait SOLICIT_INTER_FRAME_MS, send assoc, pending=false
+    // Attempt counter still bumps in READY so a wedged pair still advances
+    // the bound; auth TX result is cached for the paired-log emission.
+    bool solicitAuthPending_ = false;
+    uint32_t solicitAuthSentMs_ = 0;
+    bool solicitAuthTxOk_ = false;
     void updateSolicitation(uint32_t now);
     static constexpr uint8_t SOLICIT_MAX_ATTEMPTS = 20;    ///< ~30 s at the interval below
     static constexpr uint32_t SOLICIT_INTERVAL_MS = 1500;  ///< Between blind pairs
