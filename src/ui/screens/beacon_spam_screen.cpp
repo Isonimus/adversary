@@ -7,6 +7,7 @@
 #include "ui/components/action_button.h"
 #include "ui/components/config_row.h"
 #include "ui/components/config_input.h"
+#include "modules/storage/settings_manager.h"
 
 #ifdef ESP32
 #include <Arduino.h>
@@ -30,7 +31,8 @@ BeaconSpamScreen::BeaconSpamScreen()
     , channelHopEnabled_(false)
 {
     memset(customSsid_, 0, sizeof(customSsid_));
-    strcpy(customSsid_, "Adversary");
+    strncpy(customSsid_, SettingsManager::getInstance().get().system.deviceName, sizeof(customSsid_) - 1);
+    customSsid_[sizeof(customSsid_) - 1] = '\0';
     
     // Initialize footer hints
     footerHints_.setHints({

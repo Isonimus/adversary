@@ -7,6 +7,7 @@
 #include "../../core/event_bus.h"
 #include "../../utils/wifi_utils.h"
 #include "../../utils/raw_wifi.h"
+#include "modules/storage/settings_manager.h"
 #include "utils/log.h"
 #include <cstdlib>
 
@@ -366,10 +367,11 @@ const char* BeaconSpam::getNextSSID() {
     }
     
     if (ssidList_.empty()) {
-        strcpy(currentSsid_, "Adversary");
+        strncpy(currentSsid_, SettingsManager::getInstance().get().system.deviceName, 32);
+        currentSsid_[32] = '\0';
         return currentSsid_;
     }
-    
+
     // Cycle through list
     const std::string& ssid = ssidList_[currentSsidIndex_];
     strncpy(currentSsid_, ssid.c_str(), 32);
@@ -382,7 +384,8 @@ const char* BeaconSpam::getNextSSID() {
 
 const char* BeaconSpam::getSSIDAt(size_t index) {
     if (ssidList_.empty() || index >= ssidList_.size()) {
-        strcpy(currentSsid_, "Adversary");
+        strncpy(currentSsid_, SettingsManager::getInstance().get().system.deviceName, 32);
+        currentSsid_[32] = '\0';
         return currentSsid_;
     }
     

@@ -617,7 +617,7 @@ void BLESpanner::updatePayload() {
     if (!m_pAdvertising) return;
 
     std::vector<uint8_t> finalP;
-    const char* dName = "Adversary";
+    const char* dName = SettingsManager::getInstance().get().system.deviceName;
 
     if (m_config.provider == BleSpamProvider::ANDROID) {
         // Rotate sequentially within the session's randomized Fast Pair subset (ADR-0151). The
