@@ -1998,28 +1998,63 @@ void HandshakeScreen::drawSuccess(Canvas& canvas) {
 
 void HandshakeScreen::drawTimeout(Canvas& canvas) {
     int16_t y = HEADER_HEIGHT + 20;
-    
+
     canvas.setTextColor(theme::WARNING());
     canvas.setTextSize(1);
     canvas.setCursor(10, y);
     canvas.print("No handshake captured");
-    
+
     y += 14;
     canvas.setTextColor(theme::TEXT_SECONDARY());
     canvas.setCursor(10, y);
     canvas.print("Try:");
-    
+
+    // Discriminating hints from capture state: three signals each point to a
+    // specific next move. Fall back to the generic triplet when none fires.
+    const auto& stats = capture_.getStats();
+    const auto& hs = capture_.getHandshake();
+    const uint8_t clients = capture_.getDiscoveredClientCount();
+
+    const bool noClientSeen = (clients == 0);
+    const bool pmfLikely = hs.hasMsg1 && !hs.hasMsg2;
+    const bool deauthTxBug = autoDeauth_ && stats.deauthsSent == 0;
+
+    const char* line1 = nullptr;
+    const char* line2 = nullptr;
+    const char* line3 = nullptr;
+
+    if (deauthTxBug) {
+        // Auto-deauth was on but zero frames went out: real error, not a tuning hint.
+        line1 = "- Deauth TX failed (0 sent)";
+        line2 = "- Check radio / channel";
+        line3 = "- Retry the capture";
+    } else if (noClientSeen) {
+        line1 = "- No client seen on AP";
+        line2 = "- Try PMKID (clientless)";
+        line3 = "- Or wait for a client";
+    } else if (pmfLikely) {
+        // M1 seen but no M2 back from the client: PMF-required rejection is the
+        // common cause (deauth bounces off a protected client).
+        line1 = "- M1 seen, no M2 back";
+        line2 = "- Target likely PMF-required";
+        line3 = "- Try PMKID (clientless)";
+    } else {
+        line1 = "- Increase timeout";
+        line2 = "- Get closer to AP";
+        line3 = "- Wait for client activity";
+    }
+
     y += 12;
     canvas.setCursor(15, y);
-    canvas.print("- Increase timeout");
-    
+    canvas.print(line1);
+
     y += 10;
     canvas.setCursor(15, y);
-    canvas.print("- Get closer to AP");
-    
+    canvas.print(line2);
+
     y += 10;
     canvas.setCursor(15, y);
-    canvas.print("- Wait for client activity");
+    canvas.print(line3);
 }
 
 
