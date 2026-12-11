@@ -1185,7 +1185,10 @@ void HandshakeScreen::updateAutoHunt() {
                 // (e.g. the operator deleted the handshake) re-enters at full score.
                 // The hasHandshake() filter in selectNextTarget still protects against
                 // automatic re-selection while the capture is on disk.
-                if (handshakeSaved_) {
+                // Gate on capture_.isComplete() rather than handshakeSaved_: an SD
+                // write failure after a successful COMPLETE must not leave the
+                // preemptive miss on an AP we actually caught (backoff on next scan).
+                if (capture_.isComplete()) {
                     recordCaptureForTarget(targetBssid_, millis());
                 }
             }
