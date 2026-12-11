@@ -152,11 +152,15 @@ const char* HandshakeCapture::getStateString(HandshakeState state) {
 // HandshakeCapture implementation
 // ===========================================
 
-static HandshakeCapture* s_instance = nullptr;
-
 HandshakeCapture& HandshakeCapture::getInstance() {
-    if (!s_instance) s_instance = new HandshakeCapture();
-    return *s_instance;
+    // Meyers singleton: the previous `new HandshakeCapture()` leaked a
+    // ~2.5 KB object into the malloc heap for the lifetime of the program
+    // and fragmented the pinned post-WiFi-init pool (CLAUDE.md §5 rule 4).
+    // A function-local static lives in BSS, outside the heap entirely:
+    // the object is still a singleton, still constructed on first use,
+    // and never contends with handshake-time contiguous allocations.
+    static HandshakeCapture instance;
+    return instance;
 }
 
 HandshakeCapture::HandshakeCapture()
