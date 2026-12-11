@@ -93,6 +93,21 @@ void test_navigation_does_not_fire_a_callback() {
     TEST_ASSERT_TRUE(dialog.isVisible());
 }
 
+// Left/right keys navigate the horizontal button row too: the buttons render as
+// Cancel | Confirm, so `,` (left) selects Cancel and `/` (right) selects Confirm.
+// Field report #75: operators look at the horizontal pair and reach for left/right.
+void test_left_right_axis_navigates() {
+    ConfirmDialog dialog = makeShownDialog();
+
+    TEST_ASSERT_TRUE(dialog.handleInput('/'));  // right: Confirm
+    TEST_ASSERT_TRUE(dialog.isConfirmSelected());
+    TEST_ASSERT_TRUE(dialog.handleInput(','));  // left: Cancel
+    TEST_ASSERT_FALSE(dialog.isConfirmSelected());
+    TEST_ASSERT_EQUAL_INT(0, s_confirms);
+    TEST_ASSERT_EQUAL_INT(0, s_cancels);
+    TEST_ASSERT_TRUE(dialog.isVisible());
+}
+
 // show() resets the default to Cancel even after a prior Confirm selection.
 void test_show_resets_selection_to_cancel() {
     ConfirmDialog dialog = makeShownDialog();
@@ -132,6 +147,7 @@ int main() {
     RUN_TEST(test_y_shortcut_confirms_from_default);
     RUN_TEST(test_n_esc_and_backtick_cancel);
     RUN_TEST(test_navigation_does_not_fire_a_callback);
+    RUN_TEST(test_left_right_axis_navigates);
     RUN_TEST(test_show_resets_selection_to_cancel);
     RUN_TEST(test_hidden_dialog_ignores_input);
     RUN_TEST(test_severity_controls_undo_warning);

@@ -60,12 +60,15 @@ public:
     bool isVisible() const { return visible_; }
 
     /// Handle a key; returns true if consumed. ESC/backtick/N cancel; Enter acts on the
-    /// highlighted option; Y confirms; `;`/`.` move the selection to Cancel/Confirm.
+    /// highlighted option; Y confirms. Selection moves on either axis: `;`/`.` (up/down on
+    /// the Cardputer keyboard) and `,`/`/` (left/right). The buttons render horizontally
+    /// (Cancel | Confirm), so the left/right axis matches what the eye expects; the up/down
+    /// axis is kept for consistency with the rest of the UI's nav keys (field report #75).
     bool handleInput(char key) {
         if (!visible_) return false;
         if (key == '`' || key == 27) { cancel(); return true; }  // 27 = ESC
-        if (key == ';') { selectedIndex_ = CANCEL_INDEX; return true; }
-        if (key == '.') { selectedIndex_ = CONFIRM_INDEX; return true; }
+        if (key == ';' || key == ',') { selectedIndex_ = CANCEL_INDEX; return true; }
+        if (key == '.' || key == '/') { selectedIndex_ = CONFIRM_INDEX; return true; }
         if (key == '\n' || key == '\r') { selectCurrent(); return true; }
         if (key == 'y' || key == 'Y') { confirm(); return true; }
         if (key == 'n' || key == 'N') { cancel(); return true; }
