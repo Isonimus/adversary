@@ -613,6 +613,32 @@ struct AttemptTracker {
     }
 };
 
+// ADR-0245 post-M1 deauth pause: pure predicate on (now, pauseUntil).
+
+void test_isDeauthPaused_sentinel_zero_is_not_paused(void) {
+    // pauseUntil == 0 is the "no pause active" sentinel set on capture start;
+    // isDeauthPaused must return false regardless of now.
+    TEST_ASSERT_FALSE(HandshakeCapture::isDeauthPaused(0, 0));
+    TEST_ASSERT_FALSE(HandshakeCapture::isDeauthPaused(1000, 0));
+    TEST_ASSERT_FALSE(HandshakeCapture::isDeauthPaused(0xFFFFFFFF, 0));
+}
+
+void test_isDeauthPaused_now_before_pauseUntil_is_paused(void) {
+    // During the listen window after M1, deauth must pause.
+    TEST_ASSERT_TRUE(HandshakeCapture::isDeauthPaused(1000, 2500));
+}
+
+void test_isDeauthPaused_now_at_pauseUntil_is_not_paused(void) {
+    // The boundary is strictly less-than so the pause releases exactly at
+    // pauseUntil (no off-by-one that extends the window by a tick).
+    TEST_ASSERT_FALSE(HandshakeCapture::isDeauthPaused(2500, 2500));
+}
+
+void test_isDeauthPaused_now_past_pauseUntil_is_not_paused(void) {
+    // After the listen window the attack resumes.
+    TEST_ASSERT_FALSE(HandshakeCapture::isDeauthPaused(3000, 2500));
+}
+
 void test_auto_hunt_attempt_tracker_starts_empty(void) {
     AttemptTracker tracker;
     tracker.reset();
@@ -752,6 +778,12 @@ int main(int argc, char **argv) {
     RUN_TEST(test_handshake_message_msg3_value);
     RUN_TEST(test_handshake_message_msg4_value);
     
+    // Post-M1 deauth pause predicate (ADR-0245)
+    RUN_TEST(test_isDeauthPaused_sentinel_zero_is_not_paused);
+    RUN_TEST(test_isDeauthPaused_now_before_pauseUntil_is_paused);
+    RUN_TEST(test_isDeauthPaused_now_at_pauseUntil_is_not_paused);
+    RUN_TEST(test_isDeauthPaused_now_past_pauseUntil_is_not_paused);
+
     // Auto Hunt mode tests
     RUN_TEST(test_auto_hunt_attempt_tracker_starts_empty);
     RUN_TEST(test_auto_hunt_mark_attempted);

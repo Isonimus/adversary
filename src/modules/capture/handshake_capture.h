@@ -572,6 +572,27 @@ private:
     
     // Pre-deauth delay: let promiscuous mode stabilize and catch M1 from already-connecting clients
     static constexpr uint32_t PRE_DEAUTH_DELAY_MS = 500;  ///< Wait 500ms before first deauth
+
+    // Post-M1 deauth pause (ADR-0245). On seeing M1 (or M3) from the target AP,
+    // pauseDeauthUntil_ is set to now + POST_M1_LISTEN_MS so the auto-deauth
+    // branch short-circuits and lets the 4-way complete uninterrupted.
+    static constexpr uint32_t POST_M1_LISTEN_MS = 1500;
+    uint32_t pauseDeauthUntil_ = 0;
+
+public:
+    /**
+     * @brief Pure predicate: is deauth paused at @p now given @p pauseUntil?
+     *
+     * Exposed for unit testing the pause arithmetic without the surrounding
+     * capture state. Returns true while @p now is before @p pauseUntil; the
+     * sentinel `pauseUntil == 0` means no pause active and always returns
+     * false (ADR-0245).
+     */
+    static bool isDeauthPaused(uint32_t now, uint32_t pauseUntil) {
+        return pauseUntil != 0 && now < pauseUntil;
+    }
+
+private:
     
     // Clientless PMKID solicitation (ADR-0137/0138/0139). When armed by config_.solicitPmkid,
     // update() injects an open-auth + association-request blind pair at the target on an

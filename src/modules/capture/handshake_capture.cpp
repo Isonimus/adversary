@@ -264,6 +264,7 @@ bool HandshakeCapture::start(const HandshakeCaptureConfig& config) {
     
     lastDeauthTime_ = 0;
     deauthBurstCount_ = 0;
+    pauseDeauthUntil_ = 0;  // ADR-0245
 
     // Arm clientless PMKID solicitation if requested (config_.solicitPmkid). The injector
     // fires on the first update() tick (solicitLastMs_ = 0 is always >= one interval ago).
@@ -475,10 +476,17 @@ void HandshakeCapture::update() {
         bool inDeauthWindow = computeInDeauthWindow(
             timeInBurst, config_.deauthCount, config_.deauthInterval);
 
+        // ADR-0245: an in-flight 4-way (M1 just seen, or M3 in progress) pauses
+        // the next deauth so our continued burst doesn't tear down the client
+        // between M1 and M2. Set in processMessage1/3; sentinel 0 = not paused.
+        if (isDeauthPaused(now, pauseDeauthUntil_)) {
+            return;
+        }
+
         if (inDeauthWindow && (now - lastDeauthTime_ >= config_.deauthInterval)) {
             sendDeauth();  // Sends both deauth + disassoc for max effectiveness
             lastDeauthTime_ = now;
-            
+
             // Log burst info
             LOG_D("HS", "Burst %lu, waiting for handshake...",
                   (unsigned long)(burstCycle + 1));
@@ -657,6 +665,13 @@ void HandshakeCapture::processMessage1(const uint8_t* eapolData, uint16_t eapolL
     const uint8_t* keyFrame = eapolData + 4;  // Skip EAPOL header
     const uint64_t replay = readReplayCounter(eapolData);
 
+    // ADR-0245: an M1 from the target means a 4-way just started. Pause the
+    // auto-deauth window for POST_M1_LISTEN_MS so our next burst doesn't tear
+    // down the client between M1 and M2. Set unconditionally: even when the
+    // live slot is occupied by a different client (the slice-0244 ring path),
+    // the target AP is actively handshaking and deserves a quiet window.
+    pauseDeauthUntil_ = millis() + POST_M1_LISTEN_MS;
+
     // Slice-0244 item 3: cache this M1 in the per-(client, replay) inflight
     // ring so a different client's M1 arriving next doesn't evict ours before
     // our M2 lands. This runs ALWAYS, even when the live handshake_ slot is
@@ -800,6 +815,11 @@ void HandshakeCapture::processMessage3(const uint8_t* eapolData, uint16_t eapolL
     // MSG3 also contains ANonce - extract it if we don't have MSG1
     const uint8_t* keyFrame = eapolData + 4;
     const uint64_t replay = readReplayCounter(eapolData);
+
+    // ADR-0245: M3 means the 4-way is still mid-flight; a stray deauth now
+    // would un-crackable the exchange exactly as the M2-overwrite case did.
+    // Extend the listen window by POST_M1_LISTEN_MS.
+    pauseDeauthUntil_ = millis() + POST_M1_LISTEN_MS;
 
     // M3 inflight cache follow-up to slice-0244 item 3: always cache this M3
     // in the per-(client, replay) ring so another client's M3 cannot evict the
