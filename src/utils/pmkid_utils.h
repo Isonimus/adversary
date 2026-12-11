@@ -78,6 +78,15 @@ inline bool extractPmkidFromEapol(const uint8_t* eapolData, uint16_t eapolLen,
             keyData[i + 4] == PMKID_KDE_OUI_2 &&
             keyData[i + 5] == PMKID_KDE_TYPE) {
             memcpy(out, keyData + i + PMKID_KDE_VALUE_OFFSET, PMKID_LENGTH);
+            // Some APs advertise an all-zero PMKID KDE as a placeholder in M1:
+            // the KDE header is well-formed but the 16-byte value is zeros. The
+            // result will never crack and only pollutes the capture log, so treat
+            // it as "no PMKID present" rather than a valid extraction.
+            bool nonZero = false;
+            for (uint16_t b = 0; b < PMKID_LENGTH; ++b) {
+                if (out[b] != 0) { nonZero = true; break; }
+            }
+            if (!nonZero) return false;
             return true;
         }
         // An element header is 2 bytes (Tag, Len), so a well-formed element always

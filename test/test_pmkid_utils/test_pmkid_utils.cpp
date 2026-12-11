@@ -162,6 +162,22 @@ void test_rejects_overlong_key_data_len(void) {
     TEST_ASSERT_FALSE(extractPmkidFromEapol(frame, frameLen, out));
 }
 
+void test_rejects_all_zero_pmkid_kde(void) {
+    // Some APs advertise an all-zero PMKID KDE as a placeholder in M1: the KDE
+    // header is well-formed (tag/len/OUI/type match) but the 16-byte value is
+    // zeros. Such a "PMKID" will never crack, so the extractor must report it
+    // as no PMKID rather than surface zeros to the save/announce path. Oink
+    // (M5PORKCHOP) guards the same case explicitly.
+    const uint8_t zeros[16] = {0};
+    uint8_t kde[22];
+    uint16_t kdeLen = makePmkidKde(kde, zeros);
+    uint8_t frame[256];
+    uint16_t frameLen = buildM1(frame, kde, kdeLen);
+
+    uint8_t out[16];
+    TEST_ASSERT_FALSE(extractPmkidFromEapol(frame, frameLen, out));
+}
+
 void test_null_arguments_return_false(void) {
     uint8_t out[16];
     uint8_t frame[128] = {0};
@@ -178,6 +194,7 @@ int main() {
     RUN_TEST(test_no_pmkid_when_key_data_empty);
     RUN_TEST(test_rejects_truncated_frame);
     RUN_TEST(test_rejects_overlong_key_data_len);
+    RUN_TEST(test_rejects_all_zero_pmkid_kde);
     RUN_TEST(test_null_arguments_return_false);
     return UNITY_END();
 }
