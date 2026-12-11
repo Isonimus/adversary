@@ -380,7 +380,11 @@ inline SaveResult savePMKIDToFile(const CapturedPMKID& pmkid, bool showToast = t
         SD.mkdir(config::SD_HANDSHAKES_PATH);
     }
     
-    // Open file
+    // Open file. FILE_WRITE on Arduino ESP32 SD is append semantics, which on
+    // re-capture of the same SSID would accumulate duplicate PMKID lines that
+    // pwncrack then ingests as dupes. Match the 4-way path (saveHc22000File):
+    // remove first so each open is a clean rewrite.
+    SD.remove(filename);
     File file = SD.open(filename, FILE_WRITE);
     if (!file) {
         logger::logError("PMKIDSave", "Failed to open file for PMKID");
