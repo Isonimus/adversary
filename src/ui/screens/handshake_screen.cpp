@@ -840,7 +840,7 @@ void HandshakeScreen::onStateChanged(HandshakeState state) {
 
 void HandshakeScreen::setAutoHuntState(AutoHuntState newState) {
 #ifdef ESP32
-    const char* stateNames[] = {"SCANNING", "LOCKING", "ATTACKING", "WAITING", "NEXT_TARGET", "IDLE_SCAN"};
+    const char* stateNames[] = {"SCANNING", "LOCKING", "ATTACKING", "NEXT_TARGET", "IDLE_SCAN"};
     LOG_I("AUTOHUNT", "State: %s", stateNames[static_cast<int>(newState)]);
     
     // Start station scanning when entering LOCKING state
@@ -1144,24 +1144,18 @@ void HandshakeScreen::updateAutoHunt() {
 
             // Only handle timeout here - success triggers callback
             if (elapsed >= AUTO_ATTACK_TIME) {
-                // Timeout on this target, move to next
+                // Timeout on this target, move straight to next. The former WAITING
+                // sub-state was a 2 s dead window: success routes through
+                // onHandshakeCaptured -> NEXT_TARGET (never WAITING), and this timeout
+                // branch has capture_.isComplete() == false by construction, so the
+                // WAITING handler's saveHandshake() guard was dead code.
                 capture_.stop();
-                setAutoHuntState(AutoHuntState::WAITING);
-            }
-            break;
-        }
-            
-        case AutoHuntState::WAITING:
-            // Brief pause before next target
-            // Save any captured handshake here (before NEXT_TARGET runs stop())
-            if (!handshakeSaved_ && capture_.isComplete()) {
-                saveHandshake();
-            }
-            if (elapsed >= AUTO_WAIT_TIME) {
                 setAutoHuntState(AutoHuntState::NEXT_TARGET);
             }
             break;
-            
+        }
+
+
         case AutoHuntState::NEXT_TARGET:
             // Save handshake if one was captured (deferred from callback)
             if (!handshakeSaved_ && capture_.isComplete()) {
@@ -1760,7 +1754,7 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
     int16_t y = HEADER_HEIGHT + 4;
     
     // State name
-    const char* stateNames[] = {"SCANNING", "LOCKING", "ATTACKING", "WAITING", "NEXT_TARGET", "IDLE_SCAN"};
+    const char* stateNames[] = {"SCANNING", "LOCKING", "ATTACKING", "NEXT_TARGET", "IDLE_SCAN"};
     const char* stateName = stateNames[static_cast<int>(autoState_)];
     
     canvas.setTextColor(theme::ACCENT());
@@ -1773,13 +1767,12 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
     // Effective-strategy suffix on the State line (slice-0154 DoD scenarios 2-4). Folded
     // into this row rather than taking its own line so the Target/EAPOL/stats rows below
     // stay above the footer on the 135 px-tall display. Shown only while a per-target
-    // window is active (LOCKING/ATTACKING/WAITING); INFO-coloured (theme-stable cyan,
+    // window is active (LOCKING/ATTACKING); INFO-coloured (theme-stable cyan,
     // matching the scanner's P badge) when the target is PMF-required so the operator
     // reads "this is the PMF path" at a glance.
     const bool perTargetWindowActive =
         autoState_ == AutoHuntState::ATTACKING ||
-        autoState_ == AutoHuntState::LOCKING   ||
-        autoState_ == AutoHuntState::WAITING;
+        autoState_ == AutoHuntState::LOCKING;
     if (perTargetWindowActive) {
         canvas.setTextColor(theme::TEXT_SECONDARY());
         canvas.print(" | ");
@@ -1808,7 +1801,6 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
         case AutoHuntState::SCANNING: stateTimeout = AUTO_SCAN_TIME; break;
         case AutoHuntState::LOCKING: stateTimeout = AUTO_LOCK_TIME; break;
         case AutoHuntState::ATTACKING: stateTimeout = AUTO_ATTACK_TIME; break;
-        case AutoHuntState::WAITING: stateTimeout = AUTO_WAIT_TIME; break;
         case AutoHuntState::IDLE_SCAN: stateTimeout = AUTO_IDLE_TIME; break;
         default: stateTimeout = 1000; break;
     }

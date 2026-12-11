@@ -69,7 +69,6 @@ enum class AutoHuntState : uint8_t {
     SCANNING,
     LOCKING,
     ATTACKING,
-    WAITING,
     NEXT_TARGET,
     IDLE_SCAN
 };
@@ -338,7 +337,6 @@ private:
     static constexpr uint32_t AUTO_SCAN_TIME = 5000;
     static constexpr uint32_t AUTO_LOCK_TIME = 2000;
     static constexpr uint32_t AUTO_ATTACK_TIME = 30000;
-    static constexpr uint32_t AUTO_WAIT_TIME = 2000;
     static constexpr uint32_t AUTO_IDLE_TIME = 10000;
     // QoS-Null sub-window fire point (slice-0160): a quarter of the attack
     // window so deauth has a clean shot first, and the burst completes well
