@@ -94,6 +94,46 @@ void test_m2_alone_is_invalid(void) {
     TEST_ASSERT_FALSE(hs.isMinimumValid());
 }
 
+void test_wouldOverwriteM2_fires_on_same_client_different_replay(void) {
+    // Captured M2 from StaA at replay 5. An incoming M2 from the same StaA at
+    // replay 7 is a fresh 4-way carrying a new SNonce; overwriting would mix it
+    // with M1's ANonce at replay 5 and nonce-mismatch the previously-captured
+    // pair into an uncrackable .22000. The guard must fire.
+    CapturedHandshake hs{};
+    hs.hasMsg2 = true;
+    memcpy(hs.msg2Client, kStaA, 6);
+    hs.msg2Replay = 5;
+    TEST_ASSERT_TRUE(hs.wouldOverwriteM2(kStaA, 7));
+}
+
+void test_wouldOverwriteM2_allows_same_client_same_replay_retransmit(void) {
+    // A retransmit at the same (client, replay) carries the same SNonce by
+    // protocol: re-writing is harmless and must not be guarded.
+    CapturedHandshake hs{};
+    hs.hasMsg2 = true;
+    memcpy(hs.msg2Client, kStaA, 6);
+    hs.msg2Replay = 5;
+    TEST_ASSERT_FALSE(hs.wouldOverwriteM2(kStaA, 5));
+}
+
+void test_wouldOverwriteM2_allows_different_client(void) {
+    // Different-client overwrite is the single-slot design limit (narrowed by
+    // slice-0244's inflight M1 ring). The write-once guard scope is same-client
+    // only; a different client must not be blocked here.
+    CapturedHandshake hs{};
+    hs.hasMsg2 = true;
+    memcpy(hs.msg2Client, kStaA, 6);
+    hs.msg2Replay = 5;
+    TEST_ASSERT_FALSE(hs.wouldOverwriteM2(kStaB, 5));
+    TEST_ASSERT_FALSE(hs.wouldOverwriteM2(kStaB, 9));
+}
+
+void test_wouldOverwriteM2_empty_slot_is_not_an_overwrite(void) {
+    // No M2 captured yet: the predicate must return false so the first M2 lands.
+    CapturedHandshake hs{};
+    TEST_ASSERT_FALSE(hs.wouldOverwriteM2(kStaA, 5));
+}
+
 void test_wpasec_valid_requires_beacon_and_m1m2_pair(void) {
     CapturedHandshake hs = withM1M2(kStaA, 5, kStaA, 5);
     TEST_ASSERT_FALSE(hs.isWpaSecValid());  // no beacon yet
@@ -117,6 +157,10 @@ int main() {
     RUN_TEST(test_m2m3_pairs_when_m3_replay_is_m2_plus_one);
     RUN_TEST(test_m2m3_wrong_replay_delta_is_invalid);
     RUN_TEST(test_m2_alone_is_invalid);
+    RUN_TEST(test_wouldOverwriteM2_fires_on_same_client_different_replay);
+    RUN_TEST(test_wouldOverwriteM2_allows_same_client_same_replay_retransmit);
+    RUN_TEST(test_wouldOverwriteM2_allows_different_client);
+    RUN_TEST(test_wouldOverwriteM2_empty_slot_is_not_an_overwrite);
     RUN_TEST(test_wpasec_valid_requires_beacon_and_m1m2_pair);
     return UNITY_END();
 }

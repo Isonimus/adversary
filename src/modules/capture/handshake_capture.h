@@ -216,6 +216,24 @@ struct CapturedHandshake {
     bool hasValidPair() const { return hasM1M2Pair() || hasM2M3Pair(); }
 
     /**
+     * @brief Write-once guard: would an incoming M2 overwrite a captured one and
+     * risk making the stored pair uncrackable?
+     *
+     * Returns true when an M2 is already stored for the same client under a
+     * different replay counter. Overwriting SNonce/MIC/msg2Data in that case
+     * would mix a new 4-way's SNonce with the old 4-way's ANonce and produce a
+     * nonce-mismatched .22000/.pcap. A retransmit at the same (client, replay)
+     * carries the same SNonce by protocol, so re-writing is harmless and this
+     * guard lets it through. Different-client incoming M2 is NOT guarded here:
+     * single-slot design, narrowed by slice-0244's inflight M1 ring.
+     */
+    bool wouldOverwriteM2(const uint8_t newClient[6], uint64_t newReplay) const {
+        return hasMsg2 &&
+               memcmp(msg2Client, newClient, 6) == 0 &&
+               msg2Replay != newReplay;
+    }
+
+    /**
      * @brief Minimum for saving: a crackable pair (M1+M2 or M2+M3) from one
      * exchange, not merely the messages present (ADR-0145).
      */

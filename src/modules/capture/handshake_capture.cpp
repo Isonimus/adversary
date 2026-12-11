@@ -723,6 +723,20 @@ void HandshakeCapture::processMessage2(const uint8_t* eapolData, uint16_t eapolL
                                         const uint8_t* clientMac) {
     if (eapolLen < 99) return;
 
+    const uint64_t incomingReplay = readReplayCounter(eapolData);
+
+    // Write-once guard (predicate on CapturedHandshake): a later M2 from the
+    // same client under a different replay counter is a fresh 4-way carrying a
+    // new SNonce; overwriting the stored SNonce/MIC/msg2Data would mix it with
+    // the old M1's ANonce and nonce-mismatch the previously-captured pair into
+    // an uncrackable .22000/.pcap. Oink (M5PORKCHOP) guards the same case.
+    if (handshake_.wouldOverwriteM2(clientMac, incomingReplay)) {
+        LOG_D("skip M2 overwrite: same client, replay %llu -> %llu would clobber pair",
+              (unsigned long long)handshake_.msg2Replay,
+              (unsigned long long)incomingReplay);
+        return;
+    }
+
     // Extract SNonce (32 bytes)
     const uint8_t* keyFrame = eapolData + 4;
     memcpy(handshake_.snonce, keyFrame + 13, 32);
@@ -738,7 +752,7 @@ void HandshakeCapture::processMessage2(const uint8_t* eapolData, uint16_t eapolL
 
     // Record station + replay counter so M2 can be paired with M1/M3 (ADR-0145).
     memcpy(handshake_.msg2Client, clientMac, 6);
-    handshake_.msg2Replay = readReplayCounter(eapolData);
+    handshake_.msg2Replay = incomingReplay;
 
     // Slice-0244 item 3: if the live M1 slot is for a different client/replay
     // than this M2 (e.g. another client raced in between A's M1 and A's M2),
