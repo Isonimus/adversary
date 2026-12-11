@@ -12,6 +12,7 @@
 #include "pwncrack_response.h"
 #include "pwncrack_potfile.h"
 #include "pwncrack_breaker.h"
+#include "multipart_boundary.h"
 #include "../storage/settings_manager.h"
 #include "../storage/capture_registry.h"
 #include "tls_upload.h"
@@ -163,9 +164,11 @@ UploadResult PwncrackService::tryUploadHandshake(const char* filepath, const cha
 
     // Multipart body: text field "key" then file field "handshake" (.hc22000).
     // Stack-built (slice-0222) to avoid String churn inside the TLS window.
-    static constexpr const char* kBoundary = "----EpicAdversaryBoundary";
-    static constexpr const char* kFooter = "\r\n----EpicAdversaryBoundary--\r\n";
-    const size_t footerLen = std::strlen(kFooter);
+    // Boundary + closing delimiter live in multipart_boundary.h with a compile-time
+    // check pinning the RFC 2046 "--" + boundary + "--" invariant.
+    const char* const kBoundary = multipart::kBoundary;
+    const char* const kFooter = multipart::kClosingDelimiter;
+    const size_t footerLen = sizeof(multipart::kClosingDelimiter) - 1;
 
     char preamble[384];
     const int preambleLen = std::snprintf(preamble, sizeof(preamble),

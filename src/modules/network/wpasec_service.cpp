@@ -10,6 +10,7 @@
 #include "../storage/settings_manager.h"
 #include "../storage/capture_registry.h"
 #include "tls_upload.h"
+#include "multipart_boundary.h"
 #include "wpasec_response.h"
 
 #ifndef ESP32
@@ -133,9 +134,11 @@ UploadResult WpaSecService::uploadHandshake(const char* filepath, const char* ss
     }
     
     // Build multipart form data (slice-0222: stack bufs, no heap churn at the TLS window).
-    static constexpr const char* kBoundary = "----EpicAdversaryBoundary";
-    static constexpr const char* kFooter = "\r\n----EpicAdversaryBoundary--\r\n";
-    const size_t footerLen = std::strlen(kFooter);
+    // Boundary + closing delimiter live in multipart_boundary.h with a compile-time
+    // check pinning the RFC 2046 "--" + boundary + "--" invariant.
+    const char* const kBoundary = multipart::kBoundary;
+    const char* const kFooter = multipart::kClosingDelimiter;
+    const size_t footerLen = sizeof(multipart::kClosingDelimiter) - 1;
 
     char header[256];
     const int headerLen = std::snprintf(header, sizeof(header),
