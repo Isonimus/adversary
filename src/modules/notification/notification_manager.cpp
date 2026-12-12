@@ -44,6 +44,9 @@ NotificationManager& NotificationManager::getInstance() {
 
 void NotificationManager::init() {
     if (initialized_) return;
+    // Load the persisted alerts volume (issue #80) so it survives reboot. Settings are
+    // loaded before this runs (see main.cpp boot order).
+    volume_ = SettingsManager::getInstance().get().system.alertsVolumePercent;
 #ifdef ESP32
     // Speaker is already initialized by M5.begin()
     // Set initial volume

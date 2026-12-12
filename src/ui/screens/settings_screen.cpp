@@ -81,6 +81,7 @@ void SettingsScreen::buildSettingsList() {
     tempCapOverride_ = static_cast<int32_t>(settings.wireless.capOverride);
     tempSerialDebug_ = settings.system.serialDebug ? 1 : 0;
     tempNotifySounds_ = settings.system.notifySounds ? 1 : 0;
+    tempAlertsVolumePercent_ = settings.system.alertsVolumePercent;
     tempNotifyLeds_ = settings.system.notifyLeds ? 1 : 0;
     tempShowHeapBadge_ = settings.system.showHeapBadge ? 1 : 0;
     tempShowHeapLargestBlock_ = settings.system.showHeapLargestBlock ? 1 : 0;
@@ -159,6 +160,9 @@ void SettingsScreen::buildSettingsList() {
     items_[itemCount_++] = SettingItem::action(deviceNameLabel_);
     
     items_[itemCount_++] = SettingItem::toggle("Sound Alerts", &tempNotifySounds_);
+    // Alerts volume (issue #80): independent of the mute toggle above, so the level is
+    // preserved while muted and takes effect again the moment Sound Alerts is re-enabled.
+    items_[itemCount_++] = SettingItem("Alerts Volume", &tempAlertsVolumePercent_, 0, 100, 10, "%");
     items_[itemCount_++] = SettingItem::toggle("LED Alerts", &tempNotifyLeds_);
     items_[itemCount_++] = SettingItem::toggle("Heap Badge", &tempShowHeapBadge_);
     items_[itemCount_++] = SettingItem::toggle("Heap Largest Blk", &tempShowHeapLargestBlock_);
@@ -297,6 +301,7 @@ void SettingsScreen::hide() {
             static_cast<uint8_t>(tempCapOverride_));
         settings.system.serialDebug = (tempSerialDebug_ != 0);
         settings.system.notifySounds = (tempNotifySounds_ != 0);
+        settings.system.alertsVolumePercent = static_cast<uint8_t>(tempAlertsVolumePercent_);
         settings.system.notifyLeds = (tempNotifyLeds_ != 0);
         settings.system.showHeapBadge = (tempShowHeapBadge_ != 0);
         settings.system.showHeapLargestBlock = (tempShowHeapLargestBlock_ != 0);
@@ -305,6 +310,7 @@ void SettingsScreen::hide() {
         
         // Apply notification settings immediately
         NotificationManager::getInstance().setAudioEnabled(settings.system.notifySounds);
+        NotificationManager::getInstance().setVolume(settings.system.alertsVolumePercent);
         NotificationManager::getInstance().setLedEnabled(settings.system.notifyLeds);
         
         // Apply toast position setting
@@ -697,9 +703,15 @@ bool SettingsScreen::handleInput(char key) {
                     if (item.valuePtr == &tempBrightness_) {
                         applyBrightness();
                     }
+                    if (item.valuePtr == &tempAlertsVolumePercent_) {
+                        // Audition the new level immediately (issue #80), same live-preview
+                        // pattern as Brightness/Theme above.
+                        NotificationManager::getInstance().setVolume(
+                            static_cast<uint8_t>(tempAlertsVolumePercent_));
+                    }
                 }
                 return true;
-                
+
             case '.':  // Increase
                 if (item.valuePtr && *item.valuePtr < item.maxVal) {
                     *item.valuePtr += item.step;
@@ -714,9 +726,13 @@ bool SettingsScreen::handleInput(char key) {
                     if (item.valuePtr == &tempBrightness_) {
                         applyBrightness();
                     }
+                    if (item.valuePtr == &tempAlertsVolumePercent_) {
+                        NotificationManager::getInstance().setVolume(
+                            static_cast<uint8_t>(tempAlertsVolumePercent_));
+                    }
                 }
                 return true;
-                
+
             case '\n':
             case '\r':
             case '`':

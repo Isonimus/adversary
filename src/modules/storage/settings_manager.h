@@ -81,7 +81,8 @@ struct DisplaySettings {
 struct SystemSettings {
     char deviceName[33] = "Adversary";  // Device name for AP/dashboard/mDNS
     bool serialDebug = true;
-    bool notifySounds = true;   // Enable audio notifications
+    bool notifySounds = true;   // Enable audio notifications (hard mute; volume below is preserved)
+    uint8_t alertsVolumePercent = 70;  // Alert chime volume, 0-100 (issue #80)
     bool notifyLeds = true;     // Enable LED notifications
     bool showHeapBadge = false; // Show free heap in status bar
     // Append the largest free block to the heap badge (only when showHeapBadge is on).
@@ -502,6 +503,7 @@ inline bool SettingsManager::load() {
         settings_.system.deviceName[32] = '\0';
         settings_.system.serialDebug = system["serialDebug"] | true;
         settings_.system.notifySounds = system["notifySounds"] | true;
+        settings_.system.alertsVolumePercent = system["alertsVolumePercent"] | 70;
         settings_.system.notifyLeds = system["notifyLeds"] | true;
         settings_.system.showHeapBadge = system["showHeapBadge"] | false;
         settings_.system.showHeapLargestBlock = system["showHeapLargestBlock"] | false;
@@ -625,6 +627,7 @@ inline bool SettingsManager::save() {
     system["deviceName"] = settings_.system.deviceName;
     system["serialDebug"] = settings_.system.serialDebug;
     system["notifySounds"] = settings_.system.notifySounds;
+    system["alertsVolumePercent"] = settings_.system.alertsVolumePercent;
     system["notifyLeds"] = settings_.system.notifyLeds;
     system["showHeapBadge"] = settings_.system.showHeapBadge;
     system["showHeapLargestBlock"] = settings_.system.showHeapLargestBlock;

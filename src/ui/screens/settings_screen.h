@@ -215,6 +215,7 @@ private:
     int32_t tempScreenOffAfterSec_;   // stage-2 off delay, 0 = dim-only (ADR-0116)
     int32_t tempSerialDebug_;
     int32_t tempNotifySounds_;
+    int32_t tempAlertsVolumePercent_;  // Alert chime volume, 0-100, step 10 (issue #80)
     int32_t tempNotifyLeds_;
     int32_t tempShowHeapBadge_;
     int32_t tempShowHeapLargestBlock_;
