@@ -25,18 +25,35 @@ listed here, that is drift — investigate before trusting the build.
   below predates the latest release tag, so a release can't be cut on an unverified
   snapshot (slice-0080). Keeping this stamp current on every release keeps the gate green.
 
-Last verified: 2026-12-10 (v0.13.2 cut): native 1535/1535, cardputer + m5stick
-builds SUCCESS. Cardputer RAM 70,896 B / Flash 2,656,443 B; m5stick RAM
-72,280 B / Flash 2,625,231 B. No dependency changes since the 2026-12-07
-stamp; the native count moved 1480 -> 1535 across the LAN recon polish cycle
-(slices 0231, 0234-0243): +25 for slice-0242 parser hygiene, +18 for
-slice-0241 dedup regression, the remainder across incidental coverage on
-the widened passive-dispatch path. Re-resolved all three envs at release
-time: trees below unchanged.
+Last verified: 2026-12-12 (v0.13.3 cut): native 1576/1576, cardputer + m5stick
+builds SUCCESS. Cardputer RAM 76,144 B / Flash 2,659,955 B; m5stick RAM
+77,528 B / Flash 2,628,347 B. No dependency changes since the 2026-12-10
+stamp; the native count moved 1535 -> 1576 across the capture-hardening
+cycle (slice-0244 + ADR-0245 + the boundary / breaker fixes): +18 for
+test_pwncrack_breaker, +5 for test_multipart_boundary, +4 for the
+isDeauthPaused predicate in test_handshake_capture, +4 for the
+wouldOverwriteM2 predicate in test_handshake_pairing, the remainder
+across the PMKID all-zero reject and incidental capture coverage.
+Cardputer RAM +5,248 B / Flash +3,512 B vs v0.13.2; m5stick RAM
++5,248 B / Flash +3,116 B. The matching RAM delta across both targets
+localises to the HandshakeCapture singleton (5,240 B via nm). Two
+distinct causes: (a) commit 6605ec5 converted it from heap-resident
+(leaked new HandshakeCapture()) to BSS-resident Meyers, shifting
+~2,500 B from the pinned post-WiFi contiguous heap pool into BSS. Net
+runtime effect is a GAIN of ~2,500 B on the scarce ~43 KB contiguous
+slab (CLAUDE.md s3.5 rule 4, same pattern as slices 0223/0225/0226/0227);
+(b) slice-0244 added inflightM1_[4] and inflightM3_[4] caches
+(~2,500 B total) that close a multi-client M1/M3 clobbering bug, with
+telemetry in place (inflightM1Promotions_, EvictionsWhileValid_,
+MissAfterM2_) to resize MAX_INFLIGHT_M1/M3 from field data in a future
+slice. The remaining +12 B is the three new scalar members
+(pauseDeauthUntil_, consecutiveFailures_, breakerUntilMs_);
+multipart_boundary constants live in rodata (flash), not RAM.
+Re-resolved all three envs at release time: trees below unchanged.
 
-Prior stamp: 2026-12-07 (v0.13.1 cut): native 1480/1480. Cardputer RAM
-70,896 B / Flash 2,648,355 B; m5stick RAM 72,280 B / Flash 2,617,015 B.
-No dependency changes since the 2026-12-07 slice-0228 stamp.
+Prior stamp: 2026-12-10 (v0.13.2 cut): native 1535/1535. Cardputer RAM
+70,896 B / Flash 2,656,443 B; m5stick RAM 72,280 B / Flash 2,625,231 B.
+No dependency changes since the 2026-12-07 stamp.
 
 Prior stamp: 2026-12-07 (slice-0228): native 1484/1484. Captured here because
 the v0.1.4 bump narrative below is still the standing explanation for the
