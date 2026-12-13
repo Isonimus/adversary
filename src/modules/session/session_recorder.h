@@ -93,6 +93,9 @@ private:
     EventBus::HandlerId handler_attack_state_;
     EventBus::HandlerId handler_scope_rejected_;
     EventBus::HandlerId handler_scope_override_;
+    EventBus::HandlerId handler_rfid_audit_progress_;
+    EventBus::HandlerId handler_rfid_key_found_;
+    EventBus::HandlerId handler_rfid_audit_completed_;
 
     void emitStart_(const CurrentSession& s);
     void emitResumed_(const CurrentSession& s);
@@ -103,6 +106,9 @@ private:
     void logCredentialCaptured_(const EventData& e);
     void logAttackStateChanged_(const EventData& e);
     void logScopeDecision_(const char* type, const EventData& e);
+    void logRfidAuditProgress_(const EventData& e);
+    void logRfidKeyFound_(const EventData& e);
+    void logRfidAuditCompleted_(const EventData& e);
 };
 
 }  // namespace session

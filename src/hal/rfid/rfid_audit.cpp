@@ -7,6 +7,9 @@
 #include "rfid_reselect.h"
 #include <SD.h>
 #include "utils/log.h"
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
 
 namespace adversary {
 
@@ -15,6 +18,36 @@ namespace {
 // dump sites cannot drift in byte count or spacing, and so a reader greps one token (slice-0045).
 constexpr const char* UNKNOWN_BLOCK_HEX = "?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??";
 constexpr const char* UNKNOWN_KEY_HEX = "?? ?? ?? ?? ?? ??";
+
+// slice-0262: SessionRecorder event emitters. Volume is bounded (one PROGRESS per
+// sector, one KEY_FOUND per cracked key, one COMPLETED per audit) so the NDJSON tail
+// stays a bookkeeping record, not a metrics stream.
+void publishKeyFound(uint8_t sector, bool isKeyB, const uint8_t key[6], uint8_t keyIndex) {
+    EventData e(EventType::RFID_KEY_FOUND);
+    e.payload.rfidKeyFound.sector = sector;
+    e.payload.rfidKeyFound.is_key_b = isKeyB ? 1 : 0;
+    std::memcpy(e.payload.rfidKeyFound.key, key, 6);
+    e.payload.rfidKeyFound.key_index = keyIndex;
+    EventBus::getInstance().publish(e);
+}
+
+void publishSectorProgress(uint8_t sector, uint8_t keysFound, uint32_t elapsedMs) {
+    EventData e(EventType::RFID_AUDIT_PROGRESS);
+    e.payload.rfidAuditProgress.sector = sector;
+    e.payload.rfidAuditProgress.keys_found = keysFound;
+    e.payload.rfidAuditProgress.elapsed_ms = elapsedMs;
+    EventBus::getInstance().publish(e);
+}
+
+void publishAuditCompleted(const AuditSummary& s) {
+    EventData e(EventType::RFID_AUDIT_COMPLETED);
+    e.payload.rfidAuditCompleted.total_keys_found = static_cast<uint8_t>(s.totalKeysFound);
+    e.payload.rfidAuditCompleted.sectors_fully_cracked = static_cast<uint8_t>(s.sectorsFullyCracked);
+    e.payload.rfidAuditCompleted.sectors_partially_cracked = static_cast<uint8_t>(s.sectorsPartiallyCracked);
+    e.payload.rfidAuditCompleted.sectors_uncracked = static_cast<uint8_t>(s.sectorsUncracked);
+    e.payload.rfidAuditCompleted.duration_ms = s.durationMs;
+    EventBus::getInstance().publish(e);
+}
 } // namespace
 
 const uint8_t RfidAudit::DEFAULT_KEYS[][6] = {
@@ -224,8 +257,10 @@ int RfidAudit::runDictionaryAttack(
                 progressLine.keysFound = keysFound;
                 progressLine.sectorResults[s][0] = true;
                 progressLine.elapsedMs = millis() - auditStartMs;
-                
+
                 if (onProgress) onProgress(progressLine);
+                publishKeyFound(static_cast<uint8_t>(s), false, currentKey,
+                                static_cast<uint8_t>(k));
                 break;
             }
             
@@ -251,6 +286,8 @@ int RfidAudit::runDictionaryAttack(
                 progressLine.sectorResults[s][1] = true;
                 progressLine.elapsedMs = millis() - auditStartMs;
                 if (onProgress) onProgress(progressLine);
+                publishKeyFound(static_cast<uint8_t>(s), true, sectorData.keyB,
+                                sectorData.keyBIndex);
             }
         }
         
@@ -269,8 +306,10 @@ int RfidAudit::runDictionaryAttack(
                     progressLine.keysFound = keysFound;
                     progressLine.sectorResults[s][1] = true;
                     progressLine.elapsedMs = millis() - auditStartMs;
-                    
+
                     if (onProgress) onProgress(progressLine);
+                    publishKeyFound(static_cast<uint8_t>(s), true, currentKey,
+                                    static_cast<uint8_t>(k));
                     break;
                 }
                 
@@ -346,17 +385,23 @@ int RfidAudit::runDictionaryAttack(
         LOG_D("RFID", "sector %d done: A=%s B=%s", s,
               sectorData.keyAFound ? "Y" : "N",
               sectorData.keyBFound ? "Y" : "N");
-        
+
         m_results.push_back(sectorData);
+        // slice-0262: one PROGRESS per sector boundary, not per key try.
+        publishSectorProgress(static_cast<uint8_t>(s),
+                              static_cast<uint8_t>(keysFound),
+                              millis() - auditStartMs);
     }
 
     m_auditDurationMs = millis() - auditStartMs;
-    
+
     if (onProgress) {
         progressLine.overallProgress = 1.0f;
         progressLine.elapsedMs = m_auditDurationMs;
         onProgress(progressLine);
     }
+    // slice-0262: one COMPLETED at the end of every audit, with the summary stats.
+    publishAuditCompleted(getSummary());
     return keysFound;
 }
 

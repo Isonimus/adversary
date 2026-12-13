@@ -538,6 +538,99 @@ void test_bus_scope_event_inactive_session_writes_nothing() {
     rec.detachFromBus(EventBus::getInstance());
 }
 
+// ---- slice-0262: RFID audit events -----------------------------------------
+
+void test_bus_rfid_key_found_appends_log_rfid_key_found() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::RFID_KEY_FOUND);
+    e.payload.rfidKeyFound.sector = 3;
+    e.payload.rfidKeyFound.is_key_b = 1;
+    const uint8_t key[6] = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5};
+    std::memcpy(e.payload.rfidKeyFound.key, key, 6);
+    e.payload.rfidKeyFound.key_index = 2;
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.rfid.key_found"));
+    const AppendRecord* r = firstOfType(io.lines, "log.rfid.key_found");
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(3, d["payload"]["sector"].as<int>());
+    TEST_ASSERT_TRUE(d["payload"]["is_key_b"].as<bool>());
+    TEST_ASSERT_EQUAL_STRING("a0:a1:a2:a3:a4:a5", d["payload"]["key"]);
+    TEST_ASSERT_EQUAL(2, d["payload"]["key_index"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_rfid_audit_progress_appends_log_rfid_audit_progress() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::RFID_AUDIT_PROGRESS);
+    e.payload.rfidAuditProgress.sector = 7;
+    e.payload.rfidAuditProgress.keys_found = 11;
+    e.payload.rfidAuditProgress.elapsed_ms = 4321;
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.rfid.audit_progress"));
+    const AppendRecord* r = firstOfType(io.lines, "log.rfid.audit_progress");
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(7, d["payload"]["sector"].as<int>());
+    TEST_ASSERT_EQUAL(11, d["payload"]["keys_found"].as<int>());
+    TEST_ASSERT_EQUAL(4321, d["payload"]["elapsed_ms"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_rfid_audit_completed_appends_log_rfid_audit_completed() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::RFID_AUDIT_COMPLETED);
+    e.payload.rfidAuditCompleted.total_keys_found = 29;
+    e.payload.rfidAuditCompleted.sectors_fully_cracked = 14;
+    e.payload.rfidAuditCompleted.sectors_partially_cracked = 1;
+    e.payload.rfidAuditCompleted.sectors_uncracked = 1;
+    e.payload.rfidAuditCompleted.duration_ms = 12345;
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.rfid.audit_completed"));
+    const AppendRecord* r = firstOfType(io.lines, "log.rfid.audit_completed");
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(29, d["payload"]["total_keys_found"].as<int>());
+    TEST_ASSERT_EQUAL(14, d["payload"]["sectors_fully_cracked"].as<int>());
+    TEST_ASSERT_EQUAL(1, d["payload"]["sectors_partially_cracked"].as<int>());
+    TEST_ASSERT_EQUAL(1, d["payload"]["sectors_uncracked"].as<int>());
+    TEST_ASSERT_EQUAL(12345, d["payload"]["duration_ms"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_rfid_event_inactive_session_writes_nothing() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    // No session activated.
+
+    EventData e(EventType::RFID_AUDIT_PROGRESS);
+    std::memset(&e.payload.rfidAuditProgress, 0, sizeof(e.payload.rfidAuditProgress));
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(0u, io.lines.size());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
 void test_bus_detach_stops_handler_firing() {
     FakeSessionEventIO io;
     SessionRecorder rec(io);
@@ -574,6 +667,10 @@ int main(int, char**) {
     RUN_TEST(test_bus_scope_rejected_appends_log_scope_rejected);
     RUN_TEST(test_bus_scope_override_appends_log_scope_override);
     RUN_TEST(test_bus_scope_event_inactive_session_writes_nothing);
+    RUN_TEST(test_bus_rfid_key_found_appends_log_rfid_key_found);
+    RUN_TEST(test_bus_rfid_audit_progress_appends_log_rfid_audit_progress);
+    RUN_TEST(test_bus_rfid_audit_completed_appends_log_rfid_audit_completed);
+    RUN_TEST(test_bus_rfid_event_inactive_session_writes_nothing);
     RUN_TEST(test_bus_detach_stops_handler_firing);
     return UNITY_END();
 }

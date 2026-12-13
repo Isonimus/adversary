@@ -249,6 +249,47 @@ struct ScopeDecisionEventData {
     char    reason[32];
 };
 
+/**
+ * @brief RFID audit sector-progress event payload (slice-0262, ADR-0246)
+ *
+ * Emitted on sector-boundary transitions during a MIFARE Classic dictionary
+ * attack. Volume is bounded to one event per sector (16 for MIFARE Classic 1K),
+ * not per key try (would be thousands) -- the SessionRecorder's NDJSON log is a
+ * bookkeeping record, not a metrics stream.
+ */
+struct RFIDAuditProgressEventData {
+    uint8_t sector;         // 0..15 (MIFARE Classic 1K)
+    uint8_t keys_found;     // cumulative keys found so far in this audit
+    uint32_t elapsed_ms;    // time since audit start
+};
+
+/**
+ * @brief RFID key-found event payload (slice-0262, ADR-0246)
+ *
+ * Emitted each time a sector's Key A or Key B is cracked. `key_index` is the
+ * matching entry in the RfidAudit DEFAULT_KEYS dictionary (255 would mean
+ * "unknown" but is not emitted; a found key always has an index).
+ */
+struct RFIDKeyFoundEventData {
+    uint8_t sector;
+    uint8_t is_key_b;       // 0 = Key A, 1 = Key B
+    uint8_t key[6];
+    uint8_t key_index;
+};
+
+/**
+ * @brief RFID audit completion event payload (slice-0262, ADR-0246)
+ *
+ * Emitted once at the end of a dictionary attack with the summary stats.
+ */
+struct RFIDAuditCompletedEventData {
+    uint8_t  total_keys_found;
+    uint8_t  sectors_fully_cracked;
+    uint8_t  sectors_partially_cracked;
+    uint8_t  sectors_uncracked;
+    uint32_t duration_ms;
+};
+
 
 /**
  * @brief Event data container with typed payloads
@@ -281,6 +322,9 @@ struct EventData {
         BatteryEventData battery;
         WardrivingLogEventData wardrivingLog;
         ScopeDecisionEventData scope;
+        RFIDAuditProgressEventData rfidAuditProgress;
+        RFIDKeyFoundEventData rfidKeyFound;
+        RFIDAuditCompletedEventData rfidAuditCompleted;
 
         void* custom;  // For extensibility
     } payload;
