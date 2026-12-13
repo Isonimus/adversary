@@ -1,0 +1,39 @@
+# Adversary engagement scope template (slice-0248, ADR-0246).
+#
+# Drop this file at /adversary/config/<your-engagement>.csv on the device SD
+# card. The Sessions wizard lists every .csv under /adversary/config/ when you
+# start a new session; pick this one and its rows become the active scope.
+#
+# Format: three columns, no header row required.
+#
+#     kind,value,note
+#
+# `kind` is one of: ssid, bssid, bssid_prefix, channel_range
+# `note` is optional operator text (max 31 chars), for your own reference.
+# Lines starting with `#` and blank lines are ignored.
+# Up to 32 rows load per session; extra rows are dropped with a log line.
+#
+# Edit the examples below, delete the ones you do not need, and save.
+
+# -------- ssid: match by network name (case-sensitive, 1-32 chars) --------
+ssid,CorpNet,main engagement SSID
+ssid,CorpNet-Guest,guest segment in scope
+
+# -------- bssid: match one exact access point (AA:BB:CC:DD:EE:FF) --------
+bssid,AA:BB:CC:11:22:33,lobby AP
+bssid,AA:BB:CC:11:22:44,garage AP
+
+# -------- bssid_prefix: match a vendor OUI or any 1-5 byte prefix --------
+# Useful when the client controls a whole fleet of APs from one vendor.
+bssid_prefix,AA:BB:CC,client fleet OUI
+bssid_prefix,DE:AD:BE:EF,sub-fleet prefix
+
+# -------- channel_range: match by 802.11 channel (single or N-M range) --------
+# 1-14 is 2.4 GHz; 36-165 is 5 GHz; 1-233 covers 6 GHz too.
+channel_range,1-11,2.4 GHz US operator band
+channel_range,36-48,5 GHz UNII-1
+channel_range,6,single channel example
+
+# Anything else (unknown kind, malformed MAC, reversed range) is skipped
+# with a `SCOPE_BAD_ROW: line N, reason` line on the serial log. Load keeps
+# going; one bad row does not kill the whole file.

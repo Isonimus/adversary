@@ -524,7 +524,8 @@ capture, per service) shows as colored dots in the Captures screen.
 │   ├── whitelist.json           - Auto Hunt exclusions
 │   ├── wpasec.txt                - (optional, one-time) WPA-SEC key import
 │   ├── pwncrack.txt              - (optional, one-time) pwncrack key import
-│   └── wigle.txt                 - (optional, one-time) WiGLE key import
+│   ├── wigle.txt                 - (optional, one-time) WiGLE key import
+│   └── *.csv                     - Engagement scope files (one per engagement, picked at session start). Download and edit the commented template at docs/templates/scope-example.csv.
 ├── badusb/
 │   └── *.txt                    - Custom DuckyScript files (BadUSB/BadBLE)
 ├── captures/
