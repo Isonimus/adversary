@@ -540,6 +540,25 @@ When implementing a new module:
 
 ## 🎨 UI Development
 
+### Style gate (read before touching any screen)
+
+**Any new file under `src/ui/screens/`, any `IScreen` edit, and any wizard / dialog /
+modal addition must first read [docs/UI-STYLE.md](docs/UI-STYLE.md).** The new-screen
+checklist at the tail of that document is gate-blocking, not advisory: a reviewer
+rejecting a screen for a missed row on it is upholding this invariant.
+
+Reuse the shared components in `src/ui/components/` instead of inventing a private
+dialect: `StatusBar` (UPPERCASE title band), `FooterHints` (per-state footer +
+`handleInputWithDispatch`), `ConfirmDialog` (every Y/N prompt, including "destructive",
+"are-you-sure", and operator acknowledgement modals), `ScrollableList` (any list of
+selectable rows, including on/off toggles), `ActionButton` (the single "Continue" /
+"Create" / "Save" primary action at the foot of a step), `TextInputPopup` (name
+prompts), `ActionMenu` (two-item action sub-states), `Toast` (transient feedback).
+
+Reach for `/ui-screen-creation` (or read `.claude/skills/ui-screen-creation/SKILL.md`)
+for the procedural recipe; this rule exists because slice-0247 shipped four screens
+that bypassed the shared components and had to be reworked post-flash.
+
 ### Screen Lifecycle
 ```cpp
 class IScreen {
