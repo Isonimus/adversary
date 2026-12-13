@@ -22,6 +22,25 @@ constexpr const char* EVENT_SESSION_START = "session.start";
 constexpr const char* EVENT_SESSION_RESUMED = "session.resumed";
 constexpr const char* EVENT_SESSION_END = "session.end";
 
+constexpr const char* EVENT_SCAN_COMPLETED = "log.scan.completed";
+constexpr const char* EVENT_HANDSHAKE_CAPTURED = "log.handshake.captured";
+constexpr const char* EVENT_CREDENTIAL_CAPTURED = "log.credential.captured";
+constexpr const char* EVENT_ATTACK_STATE_CHANGED = "log.attack.state_changed";
+
+void formatMac(const uint8_t mac[6], char out[18]) {
+    std::snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x",
+                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
+const char* handshakeTypeName(uint8_t type) {
+    switch (type) {
+        case 0: return "4WAY";
+        case 1: return "PMKID";
+        case 2: return "EAPOL";
+        default: return "UNKNOWN";
+    }
+}
+
 // Fail-loud posture for lifecycle appends: log once on failure and move on.
 // The session has already transitioned at the SessionStore layer; returning
 // the error upstream would corrupt its state for a bookkeeping failure.
@@ -38,7 +57,11 @@ void logAppendFailure(const char* event) {
 SessionRecorder::SessionRecorder(SessionEventIO& io)
     : io_(io)
     , writer_()
-    , nowFn_(nullptr) {}
+    , nowFn_(nullptr)
+    , handler_scan_(EventBus::INVALID_HANDLER_ID)
+    , handler_handshake_(EventBus::INVALID_HANDLER_ID)
+    , handler_credential_(EventBus::INVALID_HANDLER_ID)
+    , handler_attack_state_(EventBus::INVALID_HANDLER_ID) {}
 
 void SessionRecorder::onSessionActivated(const CurrentSession& s) {
     writer_.emplace(io_, s.id);
@@ -79,6 +102,93 @@ void SessionRecorder::emitResumed_(const CurrentSession& s) {
 void SessionRecorder::emitEnd_() {
     if (!writer_->appendEvent(EVENT_SESSION_END)) {
         logAppendFailure(EVENT_SESSION_END);
+    }
+}
+
+bool SessionRecorder::attachToBus(EventBus& bus) {
+    handler_scan_ = bus.subscribe(EventType::WIFI_SCAN_COMPLETED,
+        [this](const EventData& e) { logScanCompleted_(e); });
+    handler_handshake_ = bus.subscribe(EventType::HANDSHAKE_CAPTURED,
+        [this](const EventData& e) { logHandshakeCaptured_(e); });
+    handler_credential_ = bus.subscribe(EventType::CREDENTIAL_CAPTURED,
+        [this](const EventData& e) { logCredentialCaptured_(e); });
+    handler_attack_state_ = bus.subscribe(EventType::ATTACK_STATE_CHANGED,
+        [this](const EventData& e) { logAttackStateChanged_(e); });
+    const bool ok = handler_scan_ != EventBus::INVALID_HANDLER_ID
+                 && handler_handshake_ != EventBus::INVALID_HANDLER_ID
+                 && handler_credential_ != EventBus::INVALID_HANDLER_ID
+                 && handler_attack_state_ != EventBus::INVALID_HANDLER_ID;
+    if (!ok) detachFromBus(bus);
+    return ok;
+}
+
+void SessionRecorder::detachFromBus(EventBus& bus) {
+    if (handler_scan_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_scan_);
+        handler_scan_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_handshake_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_handshake_);
+        handler_handshake_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_credential_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_credential_);
+        handler_credential_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_attack_state_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_attack_state_);
+        handler_attack_state_ = EventBus::INVALID_HANDLER_ID;
+    }
+}
+
+void SessionRecorder::logScanCompleted_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    ArduinoJson::JsonDocument doc;
+    doc["count"] = e.payload.scan.count;
+    doc["duration_ms"] = e.payload.scan.duration;
+    if (!writer_->appendEvent(EVENT_SCAN_COMPLETED, doc.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_SCAN_COMPLETED);
+    }
+}
+
+void SessionRecorder::logHandshakeCaptured_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    char bssid[18];
+    formatMac(e.payload.handshake.bssid, bssid);
+    ArduinoJson::JsonDocument doc;
+    doc["ssid"] = e.payload.handshake.ssid;
+    doc["bssid"] = bssid;
+    doc["channel"] = e.payload.handshake.channel;
+    doc["type"] = handshakeTypeName(e.payload.handshake.type);
+    doc["filename"] = e.payload.handshake.filename;
+    if (!writer_->appendEvent(EVENT_HANDSHAKE_CAPTURED, doc.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_HANDSHAKE_CAPTURED);
+    }
+}
+
+void SessionRecorder::logCredentialCaptured_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    char client_mac[18];
+    formatMac(e.payload.credential.clientMac, client_mac);
+    ArduinoJson::JsonDocument doc;
+    doc["ssid"] = e.payload.credential.ssid;
+    doc["username"] = e.payload.credential.username;
+    doc["password"] = e.payload.credential.password;
+    doc["client_mac"] = client_mac;
+    if (!writer_->appendEvent(EVENT_CREDENTIAL_CAPTURED, doc.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_CREDENTIAL_CAPTURED);
+    }
+}
+
+void SessionRecorder::logAttackStateChanged_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    ArduinoJson::JsonDocument doc;
+    doc["attack_type"] = e.payload.attack.attackType;
+    doc["old_state"] = e.payload.attack.oldState;
+    doc["new_state"] = e.payload.attack.newState;
+    doc["packet_count"] = e.payload.attack.packetCount;
+    if (!writer_->appendEvent(EVENT_ATTACK_STATE_CHANGED, doc.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_ATTACK_STATE_CHANGED);
     }
 }
 

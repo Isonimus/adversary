@@ -10,6 +10,7 @@
 
 #include "modules/session/session_status.h"
 #ifdef ESP32
+#include "core/event_bus.h"
 #include "modules/session/scope_table.h"
 #include "modules/session/sd_scope_io.h"
 #include "modules/session/session_recorder.h"
@@ -105,6 +106,12 @@ SessionManager::SessionManager()
         onSessionEndedForStatus();
         SessionRecorder::instance().onSessionEnded();
     });
+    // slice-0255: subscribe the recorder to the four module events it maps to
+    // log.* NDJSON lines. Permanent for the device's uptime; handlers gate
+    // themselves on writer_.has_value() when no session is active.
+    if (!SessionRecorder::instance().attachToBus(EventBus::getInstance())) {
+        LOG_W("SESSION", "recorder failed to attach to EventBus");
+    }
 }
 
 void SessionManager::rehydrateOnBoot() {

@@ -23,6 +23,8 @@
 
 #include <optional>
 
+#include "core/event_bus.h"
+#include "core/event_data.h"
 #include "modules/session/session_event_writer.h"
 #include "modules/session/session_store.h"
 #ifdef ESP32
@@ -47,6 +49,17 @@ public:
     /// Fires on `OnSessionEnded`. Emits `session.end` then drops the writer.
     void onSessionEnded();
 
+    /// Subscribe to the four module events this recorder maps to `log.*`
+    /// NDJSON lines (slice-0255). Handlers short-circuit when no session is
+    /// active; attaching is permanent for the recorder's lifetime on device.
+    /// Returns false if any subscription fails (fail loud: a half-attached
+    /// recorder would silently drop events).
+    bool attachToBus(EventBus& bus);
+
+    /// Undo `attachToBus`. Tests call this between cases; device code does not
+    /// need to (the recorder lives for the process lifetime).
+    void detachFromBus(EventBus& bus);
+
     /// True while a writer is bound (session is active and the recorder has a
     /// place to append).
     bool isActive() const { return writer_.has_value(); }
@@ -70,9 +83,23 @@ private:
     std::optional<SessionEventWriter> writer_;
     NowFn nowFn_;
 
+    // Handler ids returned by EventBus::subscribe, kept so detachToBus can
+    // unsubscribe them individually. INVALID_HANDLER_ID marks a slot that
+    // was never subscribed (recorder not attached yet, or a specific
+    // subscription failed).
+    EventBus::HandlerId handler_scan_;
+    EventBus::HandlerId handler_handshake_;
+    EventBus::HandlerId handler_credential_;
+    EventBus::HandlerId handler_attack_state_;
+
     void emitStart_(const CurrentSession& s);
     void emitResumed_(const CurrentSession& s);
     void emitEnd_();
+
+    void logScanCompleted_(const EventData& e);
+    void logHandshakeCaptured_(const EventData& e);
+    void logCredentialCaptured_(const EventData& e);
+    void logAttackStateChanged_(const EventData& e);
 };
 
 }  // namespace session

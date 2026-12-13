@@ -18,6 +18,9 @@
 #include <string>
 #include <vector>
 
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
 #include "modules/session/session_recorder.h"
 #include "modules/session/session_store.h"
 #include "utils/clock_source.h"
@@ -117,10 +120,12 @@ void setUp() {
     g_fake_now = 1700000500;
     g_probe_source = clock::ClockSource::RTC_ONLY;
     clock::setProbeForTest(fakeProbe);
+    EventBus::getInstance().reset();
 }
 
 void tearDown() {
     clock::setProbeForTest(nullptr);
+    EventBus::getInstance().reset();
 }
 
 void test_recorder_start_on_create_emits_session_start_with_payload() {
@@ -285,6 +290,202 @@ void test_recorder_payload_shapes_match_documented_schemas() {
     }
 }
 
+// --- slice-0255: module event wiring ---
+
+namespace {
+
+void activateFreshSession(SessionRecorder& rec, const char* id = "BUS1") {
+    auto s = makeSession(id, "n", "sc", false, clock::ClockSource::NTP_PRIOR, 0, 0);
+    rec.onSessionActivated(s);
+}
+
+}  // namespace
+
+void test_bus_scan_completed_appends_log_scan_completed() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    TEST_ASSERT_TRUE(rec.attachToBus(EventBus::getInstance()));
+    activateFreshSession(rec);
+    const size_t before = io.lines.size();
+
+    EventData e(EventType::WIFI_SCAN_COMPLETED);
+    e.payload.scan.count = 17;
+    e.payload.scan.duration = 1234;
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.scan.completed"));
+    TEST_ASSERT_EQUAL(before + 1u, io.lines.size());
+    const AppendRecord* r = firstOfType(io.lines, "log.scan.completed");
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(17, d["payload"]["count"].as<int>());
+    TEST_ASSERT_EQUAL(1234, d["payload"]["duration_ms"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_handshake_captured_appends_handshake_line_with_bssid_hex() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    TEST_ASSERT_TRUE(rec.attachToBus(EventBus::getInstance()));
+    activateFreshSession(rec);
+
+    EventData e(EventType::HANDSHAKE_CAPTURED);
+    std::snprintf(e.payload.handshake.ssid, 33, "TestAP");
+    std::snprintf(e.payload.handshake.filename, 64, "cap.pcap");
+    uint8_t b[6] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+    std::memcpy(e.payload.handshake.bssid, b, 6);
+    e.payload.handshake.channel = 6;
+    e.payload.handshake.type = 0;  // 4WAY
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.handshake.captured");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("TestAP", d["payload"]["ssid"]);
+    TEST_ASSERT_EQUAL_STRING("aa:bb:cc:dd:ee:ff", d["payload"]["bssid"]);
+    TEST_ASSERT_EQUAL(6, d["payload"]["channel"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("4WAY", d["payload"]["type"]);
+    TEST_ASSERT_EQUAL_STRING("cap.pcap", d["payload"]["filename"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_handshake_type_decodes_4way_pmkid_eapol() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    const uint8_t types[3] = {0, 1, 2};
+    const char* names[3] = {"4WAY", "PMKID", "EAPOL"};
+    for (int i = 0; i < 3; ++i) {
+        EventData e(EventType::HANDSHAKE_CAPTURED);
+        std::snprintf(e.payload.handshake.ssid, 33, "AP%d", i);
+        std::snprintf(e.payload.handshake.filename, 64, "f%d", i);
+        std::memset(e.payload.handshake.bssid, 0, 6);
+        e.payload.handshake.channel = 1;
+        e.payload.handshake.type = types[i];
+        EventBus::getInstance().publish(e);
+    }
+
+    TEST_ASSERT_EQUAL(3u, countEventsOfType(io.lines, "log.handshake.captured"));
+    int seen = 0;
+    for (const auto& line : io.lines) {
+        ArduinoJson::JsonDocument d;
+        if (ArduinoJson::deserializeJson(d, line.bytes)) continue;
+        const char* t = d["type"];
+        if (!t || std::strcmp(t, "log.handshake.captured") != 0) continue;
+        TEST_ASSERT_EQUAL_STRING(names[seen], d["payload"]["type"]);
+        ++seen;
+    }
+    TEST_ASSERT_EQUAL(3, seen);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_credential_captured_appends_full_payload_raw() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::CREDENTIAL_CAPTURED);
+    std::snprintf(e.payload.credential.ssid, 33, "EvilTwin");
+    std::snprintf(e.payload.credential.username, 64, "alice");
+    std::snprintf(e.payload.credential.password, 64, "hunter2!");
+    uint8_t m[6] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+    std::memcpy(e.payload.credential.clientMac, m, 6);
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.credential.captured");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("EvilTwin", d["payload"]["ssid"]);
+    TEST_ASSERT_EQUAL_STRING("alice", d["payload"]["username"]);
+    TEST_ASSERT_EQUAL_STRING("hunter2!", d["payload"]["password"]);
+    TEST_ASSERT_EQUAL_STRING("01:02:03:04:05:06", d["payload"]["client_mac"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_attack_state_changed_appends_integer_payload() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::ATTACK_STATE_CHANGED);
+    e.payload.attack.attackType = 3;
+    e.payload.attack.oldState = 1;
+    e.payload.attack.newState = 2;
+    e.payload.attack.packetCount = 4096;
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.attack.state_changed");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(3, d["payload"]["attack_type"].as<int>());
+    TEST_ASSERT_EQUAL(1, d["payload"]["old_state"].as<int>());
+    TEST_ASSERT_EQUAL(2, d["payload"]["new_state"].as<int>());
+    TEST_ASSERT_EQUAL(4096, d["payload"]["packet_count"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_event_when_inactive_writes_nothing() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    // No session activated: writer_ is empty.
+
+    EventData e(EventType::WIFI_SCAN_COMPLETED);
+    e.payload.scan.count = 5;
+    e.payload.scan.duration = 100;
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(0u, io.lines.size());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_event_after_end_writes_nothing() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+    rec.onSessionEnded();
+    const size_t after_end = io.lines.size();
+
+    EventData e(EventType::HANDSHAKE_CAPTURED);
+    std::memset(&e.payload.handshake, 0, sizeof(e.payload.handshake));
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(after_end, io.lines.size());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_detach_stops_handler_firing() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+    rec.detachFromBus(EventBus::getInstance());
+    const size_t before = io.lines.size();
+
+    EventData e(EventType::WIFI_SCAN_COMPLETED);
+    e.payload.scan.count = 1;
+    e.payload.scan.duration = 1;
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(before, io.lines.size());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_recorder_start_on_create_emits_session_start_with_payload);
@@ -294,5 +495,13 @@ int main(int, char**) {
     RUN_TEST(test_recorder_create_after_end_writes_to_new_session_dir);
     RUN_TEST(test_recorder_no_writer_no_append_after_end);
     RUN_TEST(test_recorder_payload_shapes_match_documented_schemas);
+    RUN_TEST(test_bus_scan_completed_appends_log_scan_completed);
+    RUN_TEST(test_bus_handshake_captured_appends_handshake_line_with_bssid_hex);
+    RUN_TEST(test_bus_handshake_type_decodes_4way_pmkid_eapol);
+    RUN_TEST(test_bus_credential_captured_appends_full_payload_raw);
+    RUN_TEST(test_bus_attack_state_changed_appends_integer_payload);
+    RUN_TEST(test_bus_event_when_inactive_writes_nothing);
+    RUN_TEST(test_bus_event_after_end_writes_nothing);
+    RUN_TEST(test_bus_detach_stops_handler_firing);
     return UNITY_END();
 }
