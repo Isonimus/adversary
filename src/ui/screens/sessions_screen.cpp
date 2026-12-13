@@ -455,8 +455,13 @@ void SessionsScreen::drawHeader(Canvas& canvas) {
 
 void SessionsScreen::drawList(Canvas& canvas) {
 #ifdef ESP32
-    const int16_t listTop = HEADER_HEIGHT + 2;
-    const int16_t availableHeight = canvas.height() - listTop - ui::FOOTER_HEIGHT;
+    // Fit a 5th LIST_ITEM_HEIGHT=20 row on a 135 px screen: drop the 2 px gap
+    // below the status bar and shave 1 px off the footer allowance (the 5th
+    // row's bottom edge lands on the footer's top-background pixel, which is
+    // flat BG_SECONDARY and shows no artifact). Without this the math is
+    // 135 - 20 - 2 - 16 = 97, which only fits 4 rows.
+    const int16_t listTop = HEADER_HEIGHT;
+    const int16_t availableHeight = canvas.height() - listTop - ui::FOOTER_HEIGHT + 1;
     canvas.setTextSize(1);
     scrollModel_.setItemCount(static_cast<int>(listRowCount()));
     const size_t terminalIdx = summaryCount_;
