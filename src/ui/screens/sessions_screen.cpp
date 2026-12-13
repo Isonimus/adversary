@@ -17,6 +17,7 @@
 
 #include "hal/storage/sd_manager.h"
 #include "modules/session/scope_table.h"
+#include "modules/session/session_status.h"
 #include "utils/log.h"
 #ifdef ESP32
 #include "modules/session/sd_scope_io.h"
@@ -81,9 +82,13 @@ void SessionsScreen::init() {
 #else
         (void)s;  // Native builds never activate a session through this path.
 #endif
+        // REC indicator (slice-0249): flip the global flag so StatusBar draws
+        // the red dot on every screen while a session is recording.
+        session::onSessionActivatedForStatus(s);
     });
     store_.setOnSessionEnded([]() {
         scope::ScopeTable::instance().clear();
+        session::onSessionEndedForStatus();
     });
 }
 
