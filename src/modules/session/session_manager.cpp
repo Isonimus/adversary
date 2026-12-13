@@ -12,6 +12,7 @@
 #ifdef ESP32
 #include "modules/session/scope_table.h"
 #include "modules/session/sd_scope_io.h"
+#include "modules/session/session_recorder.h"
 #include "utils/log.h"
 #endif
 
@@ -97,10 +98,12 @@ SessionManager::SessionManager()
     store_.setOnSessionActivated([](const CurrentSession& s) {
         scope::ScopeTable::instance().load(scope::sdScopeIO(), s.scope_csv);
         onSessionActivatedForStatus(s);
+        SessionRecorder::instance().onSessionActivated(s);
     });
     store_.setOnSessionEnded([]() {
         scope::ScopeTable::instance().clear();
         onSessionEndedForStatus();
+        SessionRecorder::instance().onSessionEnded();
     });
 }
 
