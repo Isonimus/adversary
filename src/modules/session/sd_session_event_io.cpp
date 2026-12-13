@@ -118,6 +118,18 @@ bool SdSessionEventIO::recordDay(const SessionId& id, const char* day) {
     return writeMetaDoc(id, doc);
 }
 
+size_t SdSessionEventIO::dayBytes(const SessionId& id, const char* day) {
+    if (!day || day[0] == '\0') return 0;
+    char path[128];
+    eventsPath(id, day, path, sizeof(path));
+    if (!SD.exists(path)) return 0;
+    File f = SD.open(path, FILE_READ);
+    if (!f) return 0;
+    const size_t s = f.size();
+    f.close();
+    return s;
+}
+
 }  // namespace session
 }  // namespace adversary
 

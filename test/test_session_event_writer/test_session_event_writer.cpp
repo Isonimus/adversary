@@ -16,6 +16,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,7 @@ class FakeSessionEventIO : public SessionEventIO {
 public:
     std::vector<AppendRecord> lines;
     std::vector<std::string> recorded_days;
+    std::map<std::string, size_t> day_bytes;  // key: "<day>"
     bool dir_exists = true;
     bool record_day_fails = false;
 
@@ -43,6 +45,7 @@ public:
                 const char* bytes, size_t len) override {
         if (!dir_exists) return false;
         lines.push_back({std::string(day), std::string(bytes, len)});
+        day_bytes[day] += len;
         return true;
     }
 
@@ -57,6 +60,11 @@ public:
         if (record_day_fails) return false;
         recorded_days.emplace_back(day);
         return true;
+    }
+
+    size_t dayBytes(const SessionId& /*id*/, const char* day) override {
+        auto it = day_bytes.find(day);
+        return it == day_bytes.end() ? 0 : it->second;
     }
 };
 
@@ -280,6 +288,136 @@ void test_rotation_days_preserve_write_order_not_sorted() {
     TEST_ASSERT_EQUAL_STRING("2026-12-13", io.recorded_days[1].c_str());
 }
 
+// --- Slice-0253: per-day soft and hard size caps + LOG_CAPPED ---------------
+
+namespace {
+constexpr size_t SOFT_CAP_BYTES = 5 * 1024 * 1024;
+constexpr size_t HARD_CAP_BYTES = 10 * 1024 * 1024;
+
+size_t countEventsOfType(const std::vector<AppendRecord>& recs, const char* type) {
+    size_t n = 0;
+    for (const auto& r : recs) {
+        ArduinoJson::JsonDocument d;
+        if (ArduinoJson::deserializeJson(d, r.bytes)) continue;
+        const char* t = d["type"].as<const char*>();
+        if (t && std::strcmp(t, type) == 0) ++n;
+    }
+    return n;
+}
+}  // namespace
+
+void test_cap_below_soft_no_cap_event() {
+    FakeSessionEventIO io;
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.a"));
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(io.lines.size()));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(countEventsOfType(io.lines, "log.soft_cap")));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
+}
+
+void test_cap_soft_crossing_emits_log_soft_cap_once() {
+    FakeSessionEventIO io;
+    io.day_bytes["2026-12-13"] = SOFT_CAP_BYTES - 50;
+
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.cross"));
+    // Caller's line lands, then a log.soft_cap follow-up.
+    TEST_ASSERT_EQUAL_UINT(2u, static_cast<unsigned>(io.lines.size()));
+    ArduinoJson::JsonDocument d;
+    TEST_ASSERT_FALSE(ArduinoJson::deserializeJson(d, io.lines[0].bytes));
+    TEST_ASSERT_EQUAL_STRING("ev.cross", d["type"].as<const char*>());
+    ArduinoJson::JsonDocument d2;
+    TEST_ASSERT_FALSE(ArduinoJson::deserializeJson(d2, io.lines[1].bytes));
+    TEST_ASSERT_EQUAL_STRING("log.soft_cap", d2["type"].as<const char*>());
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.after"));
+    TEST_ASSERT_EQUAL_UINT(3u, static_cast<unsigned>(io.lines.size()));
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(countEventsOfType(io.lines, "log.soft_cap")));
+}
+
+void test_cap_hard_crossing_drops_caller_emits_log_capped_once() {
+    FakeSessionEventIO io;
+    io.day_bytes["2026-12-13"] = HARD_CAP_BYTES - 50;
+
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    const size_t before = io.lines.size();
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.cross_hard"));
+    // Caller's `ev.cross_hard` is dropped; one log.capped landed.
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(io.lines.size() - before));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(countEventsOfType(io.lines, "ev.cross_hard")));
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
+}
+
+void test_cap_hard_once_latched_further_appends_are_silent_true() {
+    FakeSessionEventIO io;
+    io.day_bytes["2026-12-13"] = HARD_CAP_BYTES - 50;
+
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.cross_hard"));  // latches
+    const size_t latched_lines = io.lines.size();
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.after1"));
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.after2"));
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.after3"));
+
+    TEST_ASSERT_EQUAL_UINT(latched_lines, static_cast<unsigned>(io.lines.size()));
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
+}
+
+void test_cap_hard_state_recovered_from_file_size_across_construction() {
+    FakeSessionEventIO io;
+    io.day_bytes["2026-12-13"] = HARD_CAP_BYTES + 10;
+
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.after_reboot"));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(io.lines.size()));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
+}
+
+void test_cap_day_roll_resets_soft_and_hard_latches() {
+    FakeSessionEventIO io;
+    io.day_bytes["2026-12-13"] = HARD_CAP_BYTES - 50;
+
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.cross_hard"));  // latches on D
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
+
+    g_fake_now = TS_2026_12_14_0001;
+    TEST_ASSERT_TRUE(writer.appendEvent("ev.d_plus_1"));
+
+    // One extra line landed on the new day under the new date tag.
+    bool found_on_new_day = false;
+    for (const auto& r : io.lines) {
+        if (r.day == "2026-12-14") {
+            ArduinoJson::JsonDocument d;
+            TEST_ASSERT_FALSE(ArduinoJson::deserializeJson(d, r.bytes));
+            TEST_ASSERT_EQUAL_STRING("ev.d_plus_1", d["type"].as<const char*>());
+            found_on_new_day = true;
+        }
+    }
+    TEST_ASSERT_TRUE(found_on_new_day);
+    // No second log.capped emitted on the roll.
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_appendEvent_writes_envelope_with_ts_type_clock_source_payload);
@@ -294,5 +432,11 @@ int main() {
     RUN_TEST(test_rotation_existing_days_list_is_respected);
     RUN_TEST(test_rotation_returns_false_when_recordDay_fails);
     RUN_TEST(test_rotation_days_preserve_write_order_not_sorted);
+    RUN_TEST(test_cap_below_soft_no_cap_event);
+    RUN_TEST(test_cap_soft_crossing_emits_log_soft_cap_once);
+    RUN_TEST(test_cap_hard_crossing_drops_caller_emits_log_capped_once);
+    RUN_TEST(test_cap_hard_once_latched_further_appends_are_silent_true);
+    RUN_TEST(test_cap_hard_state_recovered_from_file_size_across_construction);
+    RUN_TEST(test_cap_day_roll_resets_soft_and_hard_latches);
     return UNITY_END();
 }

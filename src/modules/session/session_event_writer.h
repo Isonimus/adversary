@@ -13,9 +13,9 @@
  *
  * Backend split (`SessionEventIO`) mirrors `SessionIO`/`ScopeIO`: the
  * SD-backed implementation lives in `sd_session_event_io.{h,cpp}` under
- * `#ifdef ESP32`; native tests pass an in-memory stub. Per-day soft/hard
- * byte caps + `LOG_CAPPED` are deferred to slice-0253; event-bus wiring is a
- * later slice.
+ * `#ifdef ESP32`; native tests pass an in-memory stub. Per-day soft (5 MB)
+ * and hard (10 MB) byte caps land as `log.soft_cap` / `log.capped` NDJSON
+ * events (slice-0253); event-bus wiring is a later slice.
  */
 
 #pragma once
@@ -57,6 +57,11 @@ public:
     /// returns false to its caller without writing any bytes, so a day does
     /// not get half-recorded.
     virtual bool recordDay(const SessionId& id, const char* day) = 0;
+
+    /// Current size of `events-<day>.ndjson` for this session in bytes, or
+    /// 0 if the file does not exist. Called by the writer on each day
+    /// transition to recover the per-day byte counter across reboots.
+    virtual size_t dayBytes(const SessionId& id, const char* day) = 0;
 };
 
 class SessionEventWriter {
@@ -87,6 +92,17 @@ private:
     // (same-day append) skips both `hasRecordedDay` and `recordDay`. Empty
     // string at construction forces a backend check on the first append.
     char last_written_day_[SESSION_DAY_LEN];
+    // Per-day byte counter and cap latches (slice-0253). Primed from the
+    // backend's `dayBytes` on each day transition so a reboot mid-day does
+    // not grant a second budget.
+    size_t bytes_today_;
+    bool soft_cap_logged_today_;
+    bool hard_cap_logged_today_;
+
+    // Write one envelope for `type` with an empty payload, straight through
+    // to the backend, bypassing the cap check. Used to emit `log.soft_cap`
+    // and `log.capped` without recursing into the cap logic.
+    bool emitCapEvent(const char* type, const char* day, std::time_t ts);
 };
 
 }  // namespace session

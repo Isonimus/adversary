@@ -34,6 +34,7 @@ public:
                 const char* bytes, size_t len) override;
     bool hasRecordedDay(const SessionId& id, const char* day) override;
     bool recordDay(const SessionId& id, const char* day) override;
+    size_t dayBytes(const SessionId& id, const char* day) override;
 };
 
 }  // namespace session

@@ -21,6 +21,14 @@ namespace {
 // the caller handed in an oversized payload.
 constexpr size_t LINE_CAP = 768;
 
+// ADR-0246 decision 8: soft 5 MB, hard 10 MB per calendar day per session.
+constexpr size_t SOFT_CAP_BYTES = 5 * 1024 * 1024;
+constexpr size_t HARD_CAP_BYTES = 10 * 1024 * 1024;
+
+// Event type names reserved in the `log.*` namespace for Recorder bookkeeping.
+constexpr const char* EVENT_SOFT_CAP = "log.soft_cap";
+constexpr const char* EVENT_CAPPED = "log.capped";
+
 std::time_t defaultNow() { return std::time(nullptr); }
 
 // "YYYY-MM-DD" in UTC, matching the UTC-epoch `ts` the writer stamps.
@@ -35,11 +43,40 @@ void formatUtcDay(std::time_t ts, char* out, size_t cap) {
                   tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday);
 }
 
+// Serialize one envelope with the given type + empty payload into `line`,
+// terminating with `\n`. Returns bytes written including the newline, or 0
+// on serialization overflow.
+size_t serializeEnvelope(const char* type, std::time_t ts,
+                         char* line, size_t cap) {
+    ArduinoJson::JsonDocument doc;
+    doc["ts"] = static_cast<uint32_t>(ts);
+    doc["type"] = type;
+    doc["clock_source"] = clock::toString(clock::sourceThisBoot());
+    doc["payload"].to<ArduinoJson::JsonObject>();
+    const size_t n = ArduinoJson::serializeJson(doc, line, cap - 1);
+    if (n == 0 || n >= cap - 1) return 0;
+    line[n] = '\n';
+    return n + 1;
+}
+
 }  // namespace
 
 SessionEventWriter::SessionEventWriter(SessionEventIO& io, const SessionId& id)
-    : io_(io), id_(id), nowFn_(defaultNow) {
+    : io_(io), id_(id), nowFn_(defaultNow),
+      bytes_today_(0),
+      soft_cap_logged_today_(false),
+      hard_cap_logged_today_(false) {
     last_written_day_[0] = '\0';
+}
+
+bool SessionEventWriter::emitCapEvent(const char* type, const char* day,
+                                      std::time_t ts) {
+    char line[LINE_CAP];
+    const size_t n = serializeEnvelope(type, ts, line, sizeof(line));
+    if (n == 0) return false;
+    if (!io_.append(id_, day, line, n)) return false;
+    bytes_today_ += n;
+    return true;
 }
 
 bool SessionEventWriter::appendEvent(const char* type,
@@ -50,16 +87,25 @@ bool SessionEventWriter::appendEvent(const char* type,
     char day[SESSION_DAY_LEN];
     formatUtcDay(ts, day, sizeof(day));
 
-    // Day index: fast path reuses the cached tag; on miss, consult the
-    // backend. recordDay is idempotent from the caller's point of view only
-    // via hasRecordedDay's check, so we skip it whenever possible to avoid
-    // rewriting meta.json on every single append.
+    // Day index + cap-state recovery. On a new day (including first append
+    // of this writer's life, and including a mid-day reboot bringing us
+    // back here against an existing file), prime the counter from the
+    // backend's measured file size. This is the reboot-recovery seam: a
+    // session that crossed the hard cap earlier the same day stays capped.
     if (std::strcmp(day, last_written_day_) != 0) {
         if (!io_.hasRecordedDay(id_, day)) {
             if (!io_.recordDay(id_, day)) return false;
         }
         std::snprintf(last_written_day_, sizeof(last_written_day_), "%s", day);
+        bytes_today_ = io_.dayBytes(id_, day);
+        soft_cap_logged_today_ = bytes_today_ >= SOFT_CAP_BYTES;
+        hard_cap_logged_today_ = bytes_today_ >= HARD_CAP_BYTES;
     }
+
+    // Hard cap latched: ADR-0246 decision 8 says "stops appending until the
+    // day rolls". Return true because this is a designed state, not a
+    // caller error; false would flood the caller with per-event errors.
+    if (hard_cap_logged_today_) return true;
 
     // AJ7 house pattern: heap-backed JsonDocument, released on scope exit.
     // Envelope stays well under 1 KB; the caller's payload is embedded by
@@ -75,12 +121,33 @@ bool SessionEventWriter::appendEvent(const char* type,
     }
 
     char line[LINE_CAP];
-    // Reserve one byte for the trailing newline (JSONL contract readers
-    // depend on). serializeJson returns bytes written excluding the NUL.
     const size_t n = ArduinoJson::serializeJson(doc, line, sizeof(line) - 1);
     if (n == 0 || n >= sizeof(line) - 1) return false;
     line[n] = '\n';
-    return io_.append(id_, day, line, n + 1);
+    const size_t line_len = n + 1;
+
+    // Hard cap crossing: drop the caller's line, emit `log.capped` in its
+    // place, latch for the rest of the day. The cap event itself becomes
+    // the last line of the day so the operator sees why.
+    if (bytes_today_ + line_len > HARD_CAP_BYTES) {
+        if (!emitCapEvent(EVENT_CAPPED, day, ts)) return false;
+        hard_cap_logged_today_ = true;
+        return true;
+    }
+
+    if (!io_.append(id_, day, line, line_len)) return false;
+    bytes_today_ += line_len;
+
+    // Soft cap crossing: the caller's line already landed; now append one
+    // advisory `log.soft_cap` so later replay knows when the day crossed
+    // the 5 MB mark. The advisory's own bytes are tallied against the hard
+    // budget so the writer cannot overshoot via its own events.
+    if (!soft_cap_logged_today_ && bytes_today_ >= SOFT_CAP_BYTES) {
+        soft_cap_logged_today_ = true;
+        emitCapEvent(EVENT_SOFT_CAP, day, ts);
+    }
+
+    return true;
 }
 
 }  // namespace session
