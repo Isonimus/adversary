@@ -141,6 +141,48 @@ void test_publish_scope_override_shapes_event() {
     TEST_ASSERT_EQUAL_STRING("manual_deauth_start", captured[0].scope.reason);
 }
 
+// ---- slice-0263: fixed-SSID (check_bssid=false) --------------------------
+
+void test_evaluate_gate_check_bssid_false_ignores_bssid_match() {
+    // Even if the operator scope lists a BSSID that equals the one we pass,
+    // the SSID-only variant must skip that match path.
+    FakeScopeIO io;
+    io.lines.push_back("bssid,aa:bb:cc:dd:ee:ff,TargetAP");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+
+    uint8_t matchingBssid[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    const auto r = session::evaluateScopeGate("SomeSsid", matchingBssid, 6,
+                                              /*check_bssid=*/false);
+    // With check_bssid=false and no SSID match in scope, must prompt.
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(session::ScopeGateResult::NeedsPrompt),
+                          static_cast<int>(r));
+}
+
+void test_evaluate_gate_check_bssid_false_still_matches_ssid() {
+    FakeScopeIO io;
+    io.lines.push_back("ssid,CoffeeNet,Allowed");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+
+    uint8_t anyBssid[6] = {1, 2, 3, 4, 5, 6};
+    const auto r = session::evaluateScopeGate("CoffeeNet", anyBssid, 1,
+                                              /*check_bssid=*/false);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(session::ScopeGateResult::Allowed),
+                          static_cast<int>(r));
+}
+
+void test_publish_scope_override_ssid_only_emits_kind_ssid_and_zero_bssid() {
+    uint8_t ignoredBssid[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE};
+    session::publishScopeOverride("FixedTwin", ignoredBssid, 0,
+                                  "manual_evil_twin_start",
+                                  /*include_bssid=*/false);
+    TEST_ASSERT_EQUAL_size_t(1, captured.size());
+    TEST_ASSERT_EQUAL_UINT8(0, captured[0].scope.kind);  // Ssid
+    TEST_ASSERT_EQUAL_STRING("FixedTwin", captured[0].scope.ssid);
+    const uint8_t zero[6] = {0};
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(zero, captured[0].scope.bssid, 6);
+    TEST_ASSERT_EQUAL_STRING("manual_evil_twin_start", captured[0].scope.reason);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_evaluate_gate_empty_table_allows);
@@ -149,5 +191,8 @@ int main() {
     RUN_TEST(test_evaluate_gate_no_match_prompts);
     RUN_TEST(test_publish_scope_rejected_shapes_event);
     RUN_TEST(test_publish_scope_override_shapes_event);
+    RUN_TEST(test_evaluate_gate_check_bssid_false_ignores_bssid_match);
+    RUN_TEST(test_evaluate_gate_check_bssid_false_still_matches_ssid);
+    RUN_TEST(test_publish_scope_override_ssid_only_emits_kind_ssid_and_zero_bssid);
     return UNITY_END();
 }

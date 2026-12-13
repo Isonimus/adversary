@@ -148,28 +148,33 @@ bool EvilTwinScreen::startWithConfig() {
         return false;
     }
 
-    // slice-0260 (ADR-0258): gate scope BEFORE committing to the fixed-SSID target
-    // and before any evilTwin_ side effects. The twin's current BSSID (or a synthetic
-    // placeholder for fixed-SSID mode) is what the gate matches on; a scope that
-    // lists SSIDs instead will still match via the SSID path inside evaluateScopeGate.
+    // slice-0260 + slice-0263 (ADR-0258): gate scope BEFORE committing to the
+    // Fixed-SSID target and before any evilTwin_ side effects. Fixed-SSID mode
+    // has no real BSSID; synthesizing one and checking it would silently bypass
+    // the gate when an operator's scope CSV happens to contain the sentinel.
+    // SSID-only path for Fixed-SSID, standard path for scanner-picked targets.
+    const bool fixedSsid = configUseFixedSSID_ && configFixedSSID_[0] != '\0';
     uint8_t probeBssid[6] = {0};
-    if (configUseFixedSSID_ && configFixedSSID_[0] != '\0') {
-        const uint8_t syntheticBssid[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE};
-        std::memcpy(probeBssid, syntheticBssid, 6);
-    } else {
+    if (!fixedSsid) {
         std::memcpy(probeBssid, evilTwin_.getTargetBSSID(), 6);
     }
     const uint8_t probeChannel = evilTwin_.getTargetChannel();
 
-    const auto gate = session::evaluateScopeGate(ssid, probeBssid, probeChannel);
+    const auto gate = session::evaluateScopeGate(ssid, probeBssid, probeChannel,
+                                                 /*check_bssid=*/!fixedSsid);
     if (gate == session::ScopeGateResult::NeedsPrompt) {
         char ssidLine[48];
         std::snprintf(ssidLine, sizeof(ssidLine), "SSID: %s", ssid);
-        char bssidLine[32];
-        std::snprintf(bssidLine, sizeof(bssidLine),
-                      "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
-                      probeBssid[0], probeBssid[1], probeBssid[2],
-                      probeBssid[3], probeBssid[4], probeBssid[5]);
+        char bssidLine[48];
+        if (fixedSsid) {
+            std::snprintf(bssidLine, sizeof(bssidLine),
+                          "BSSID: (fixed-SSID mode, no BSSID)");
+        } else {
+            std::snprintf(bssidLine, sizeof(bssidLine),
+                          "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
+                          probeBssid[0], probeBssid[1], probeBssid[2],
+                          probeBssid[3], probeBssid[4], probeBssid[5]);
+        }
 
         scopeOverrideDialog_.setSeverity(ui::ConfirmDialog::Severity::Warning);
         scopeOverrideDialog_.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
@@ -183,11 +188,14 @@ bool EvilTwinScreen::startWithConfig() {
         char capturedSsid[33];
         std::snprintf(capturedSsid, sizeof(capturedSsid), "%s", ssid);
         const uint8_t capturedChannel = probeChannel;
+        const bool capturedIncludeBssid = !fixedSsid;
         scopeOverrideDialog_.setOnConfirm(
-            [this, capturedBssid, capturedSsid, capturedChannel]() {
+            [this, capturedBssid, capturedSsid, capturedChannel,
+             capturedIncludeBssid]() {
                 session::publishScopeOverride(capturedSsid, capturedBssid,
                                               capturedChannel,
-                                              "manual_evil_twin_start");
+                                              "manual_evil_twin_start",
+                                              capturedIncludeBssid);
                 finalizeStart();
                 needsRedraw_ = true;
             });

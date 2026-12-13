@@ -651,12 +651,22 @@ void DeauthScreen::handleStartRequest()
     scopeOverrideDialog_.addDetail(ssidLine);
     scopeOverrideDialog_.addDetail(bssidLine);
     scopeOverrideDialog_.addDetail("This will be logged.");
-    scopeOverrideDialog_.setOnConfirm([this]() {
-        session::publishScopeOverride(targetSsid_, targetBssid_, targetChannel_,
-                                      "manual_deauth_start");
-        startAttack();
-        needsRedraw_ = true;
-    });
+    // slice-0263: snapshot target fields by value so the async confirm sees the
+    // identity that triggered the prompt, not whatever the screen holds at
+    // confirm-time. Mirrors the evil_twin pattern (startWithConfig).
+    uint8_t capturedBssid[6];
+    std::memcpy(capturedBssid, targetBssid_, 6);
+    char capturedSsid[33];
+    std::snprintf(capturedSsid, sizeof(capturedSsid), "%s", targetSsid_);
+    const uint8_t capturedChannel = targetChannel_;
+    scopeOverrideDialog_.setOnConfirm(
+        [this, capturedBssid, capturedSsid, capturedChannel]() {
+            session::publishScopeOverride(capturedSsid, capturedBssid,
+                                          capturedChannel,
+                                          "manual_deauth_start");
+            startAttack();
+            needsRedraw_ = true;
+        });
     scopeOverrideDialog_.setOnCancel([this]() {
         needsRedraw_ = true;
     });

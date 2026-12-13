@@ -653,12 +653,21 @@ void HandshakeScreen::requestStartCapture() {
     scopeOverrideDialog_.addDetail(ssidLine);
     scopeOverrideDialog_.addDetail(bssidLine);
     scopeOverrideDialog_.addDetail("This will be logged.");
-    scopeOverrideDialog_.setOnConfirm([this]() {
-        session::publishScopeOverride(targetSsid_, targetBssid_, targetChannel_,
-                                      "manual_handshake_start");
-        startCapture();
-        needsRedraw_ = true;
-    });
+    // slice-0263: snapshot target fields by value (same pattern as evil_twin,
+    // and defensive hardening for deauth too).
+    uint8_t capturedBssid[6];
+    std::memcpy(capturedBssid, targetBssid_, 6);
+    char capturedSsid[33];
+    std::snprintf(capturedSsid, sizeof(capturedSsid), "%s", targetSsid_);
+    const uint8_t capturedChannel = targetChannel_;
+    scopeOverrideDialog_.setOnConfirm(
+        [this, capturedBssid, capturedSsid, capturedChannel]() {
+            session::publishScopeOverride(capturedSsid, capturedBssid,
+                                          capturedChannel,
+                                          "manual_handshake_start");
+            startCapture();
+            needsRedraw_ = true;
+        });
     scopeOverrideDialog_.setOnCancel([this]() { needsRedraw_ = true; });
     scopeOverrideDialog_.show();
     needsRedraw_ = true;

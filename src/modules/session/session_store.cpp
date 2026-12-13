@@ -269,6 +269,12 @@ bool SessionStore::deleteSession(const SessionId& id) {
         hasCurrent_ && std::strcmp(current_.id.value, id.value) == 0;
     if (!io_.removeSession(id)) return false;
     if (wasCurrent) {
+        // slice-0263: fire the end cascade BEFORE clearing current_ so the recorder
+        // has a valid writer_ to emit session.end, and ScopeTable + CaptureRegistry
+        // clear their session-scoped state. Without this, deleting the active
+        // session left the recorder writing to the orphan directory and tagged
+        // new captures against a dead id.
+        if (onEnded_) onEnded_();
         hasCurrent_ = false;
         current_ = CurrentSession{};
     }

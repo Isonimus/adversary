@@ -103,6 +103,13 @@ void captureOnDeleted(const SessionId& id) {
     g_cascadeCalls.push_back(std::string(id.value));
 }
 
+// slice-0263: callback-order spy for the deleteSession-of-active-session cascade.
+// Each invocation appends a tag so the test can assert onEnded precedes onDeleted.
+std::vector<std::string> g_callbackOrder;
+void orderSpyActivated(const CurrentSession&) { g_callbackOrder.push_back("activated"); }
+void orderSpyEnded() { g_callbackOrder.push_back("ended"); }
+void orderSpyDeleted(const SessionId&) { g_callbackOrder.push_back("deleted"); }
+
 }  // namespace
 
 void setUp() {
@@ -114,6 +121,7 @@ void setUp() {
     g_now = 1700000000;
     g_idCounter = 0;
     g_cascadeCalls.clear();
+    g_callbackOrder.clear();
     clock::resetForTest();
 }
 
@@ -212,6 +220,46 @@ void test_deleteSession_removes_dir_and_clears_capture_manifest_refs() {
     TEST_ASSERT_EQUAL_STRING(id.value, g_cascadeCalls[0].c_str());
 }
 
+// slice-0263: deleting the active session must fire onEnded BEFORE onDeleted,
+// so the recorder emits session.end with a valid writer_ and the scope/manifest
+// cascades see the session as ended before the id itself vanishes.
+void test_deleteSession_of_active_fires_onEnded_before_onDeleted() {
+    g_store->setOnSessionActivated(orderSpyActivated);
+    g_store->setOnSessionEnded(orderSpyEnded);
+    g_store->setOnSessionDeleted(orderSpyDeleted);
+
+    SessionId id{};
+    TEST_ASSERT_TRUE(g_store->createSession("live", "", false,
+                                            clock::ClockSource::RTC_ONLY, &id));
+    g_callbackOrder.clear();  // drop the create's onActivated
+
+    TEST_ASSERT_TRUE(g_store->deleteSession(id));
+
+    TEST_ASSERT_EQUAL_UINT(2u, static_cast<unsigned>(g_callbackOrder.size()));
+    TEST_ASSERT_EQUAL_STRING("ended", g_callbackOrder[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("deleted", g_callbackOrder[1].c_str());
+}
+
+// slice-0263: deleting a non-active (already-ended) session must NOT re-fire
+// onEnded -- the session is already in the Ended state and the recorder has
+// no writer to drop.
+void test_deleteSession_of_already_ended_does_not_fire_onEnded() {
+    g_store->setOnSessionEnded(orderSpyEnded);
+    g_store->setOnSessionDeleted(orderSpyDeleted);
+
+    SessionId id{};
+    TEST_ASSERT_TRUE(g_store->createSession("to-end", "", false,
+                                            clock::ClockSource::RTC_ONLY, &id));
+    TEST_ASSERT_TRUE(g_store->endSession());  // fires orderSpyEnded once
+    g_callbackOrder.clear();
+
+    TEST_ASSERT_TRUE(g_store->deleteSession(id));
+
+    // Only "deleted" should fire; the session was already in Ended state.
+    TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(g_callbackOrder.size()));
+    TEST_ASSERT_EQUAL_STRING("deleted", g_callbackOrder[0].c_str());
+}
+
 void test_resumeSession_sets_state_active_on_a_prior_ended_session() {
     SessionId id{};
     TEST_ASSERT_TRUE(g_store->createSession("r", "", false,
@@ -245,6 +293,8 @@ int main() {
     RUN_TEST(test_endSession_flips_state_and_sets_ended_at);
     RUN_TEST(test_listSessions_orders_newest_first);
     RUN_TEST(test_deleteSession_removes_dir_and_clears_capture_manifest_refs);
+    RUN_TEST(test_deleteSession_of_active_fires_onEnded_before_onDeleted);
+    RUN_TEST(test_deleteSession_of_already_ended_does_not_fire_onEnded);
     RUN_TEST(test_resumeSession_sets_state_active_on_a_prior_ended_session);
     RUN_TEST(test_clock_source_gps_wins_over_ntp);
     RUN_TEST(test_clock_source_rtc_only_is_the_default);
