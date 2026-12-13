@@ -2,22 +2,31 @@
 // Checks the document invariants defined in ADR-0003.
 //
 // Zero dependencies by design: this drops into any repo regardless of package manager.
-// The frontmatter schema (ADR-0002) is a closed seven-field shape, small enough to parse
-// by hand and not worth a YAML dependency.
+// The frontmatter schema (ADR-0002, with `governs` added by ADR-0030) is a closed
+// eight-field shape, small enough to parse by hand and not worth a YAML dependency.
 //
 //   node scripts/lint-docs.mjs [repo-root ...]     (default: cwd)
 //   --quiet   only print problems
+//   node scripts/lint-docs.mjs --governing <path>  the in-force decisions governing <path>,
+//             a root-relative path under cwd (ADR-0030); prints, never fails on findings
+//   node scripts/lint-docs.mjs --ungoverned        the in-force decisions under cwd with no
+//             governs field, for /audit (ADR-0030); prints, never fails on findings
 //
 // Exit 1 if any error-severity rule fails. Warnings never fail the build.
 
 import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join, basename, dirname, relative } from 'node:path';
+import { join, basename, dirname, relative, posix } from 'node:path';
 
 const STATUSES = ['accepted', 'proposed', 'superseded', 'amended'];
 const TYPES = ['architecture', 'slice', 'batch'];
 const REQUIRED = ['id', 'title', 'type', 'status', 'date'];
 const DOC_DIRS = ['adr', 'slices'];
+
+/** The statuses under which a decision still governs (ADR-0030 decision 4). A superseded
+ *  decision is replaced and a proposed one not yet taken, so delivering either would hand
+ *  the model reasoning that no longer, or not yet, holds. */
+const IN_FORCE = ['accepted', 'amended'];
 
 // Prose that is read as instruction rather than as a record (ADR-0020). `CLAUDE.md` is
 // loaded at the start of every session and the command files are the assistant's own
@@ -34,11 +43,7 @@ const PROSE_DIRS = ['docs', '.claude/commands'];
  * The hook materialises the staged tree and copies only what the checks read, so a rule
  * reading outside this set runs against a file that was never extracted. That happened:
  * rules 14 and 15 shipped reading four paths the hook did not copy, and were dead there
- * for a release while passing in CI. This READ_SCOPE and the hook's archive list must be
- * kept equal; the test asserting that equality lives in the Stele method's own repo, where
- * the hook and this linter are tracked together. It cannot live here — the hook sits under
- * `.claude/`, which ADR-0012 keeps out of this public tree, so a local test could not read
- * it to compare (ex-slice-0038). Keep the two lists in sync by hand until then.
+ * for a release while passing in CI. `test/read-set.test.mjs` holds the two lists equal.
  */
 export const READ_SCOPE = [
   ...DOC_DIRS, 'LEDGER.md', ...PROSE_FILES, ...PROSE_DIRS, 'scripts', 'package.json',
@@ -46,8 +51,13 @@ export const READ_SCOPE = [
 
 /** Whether a root-relative path lies inside the checked scope. Outside it, the hook and a
  *  working-tree run would disagree, and a check that depends on where it runs is worse
- *  than no check. */
-function inReadScope(rootRelative) {
+ *  than no check.
+ *
+ *  Exported because `.claude/hooks/post-tool-lint.mjs` needs the same answer to decide
+ *  whether an edit could have changed this linter's verdict. It asks rather than restating
+ *  the list: a second copy is how R14/R15 came to read four paths the hook never extracted
+ *  (ADR-0021). */
+export function inReadScope(rootRelative) {
   if (rootRelative.startsWith('..')) return false;
   return READ_SCOPE.some((entry) => rootRelative === entry || rootRelative.startsWith(`${entry}/`));
 }
@@ -97,7 +107,19 @@ function isCalendarDate(v) {
 const CITATION = /(?:([A-Za-z][\w.-]*):)?ADR[-\s](\d{1,4})/g;
 
 /**
- * `text` with link destinations and URLs removed, so only prose is scanned for citations.
+ * An inline code span: a run of backticks, its content, and the matching closing run.
+ *
+ * Bounded to one line, which is not CommonMark's rule — a code span may legally wrap. The
+ * bound is what contains the damage from an *unmatched* backtick: unbounded, one stray
+ * tick swallows the rest of the document and every citation in it goes unchecked, which
+ * on a rule of error severity means a rotted reference passing as green. Multi-line code
+ * is written as a fence in this corpus anyway, and fences are deliberately in scope below.
+ */
+const CODE_SPAN = /(`+)(?:(?!\1)[^\n])*?\1/g;
+
+/**
+ * `text` with code spans, link destinations and URLs removed, so only prose is scanned for
+ * citations.
  *
  * A URL path can contain an `ADR-1234`-shaped run that cites nothing —
  * `https://example.com/docs/ADR-9999`, or a ticket link. Rules 8 and 14 are error severity,
@@ -105,9 +127,23 @@ const CITATION = /(?:([A-Za-z][\w.-]*):)?ADR[-\s](\d{1,4})/g;
  * unusable: the `<repo>:` qualifier cannot be written inside a URL. Link *text* is kept,
  * because `[ADR-0020](adr/0020-….md)` is a citation and rule 15 checks the target
  * separately.
+ *
+ * A code span is the same coincidence in the form this method invites constantly: a repo
+ * whose subject *is* citations quotes citation syntax in prose, and the quotation is a
+ * mention of the form, never a use of the reference. Measured here on 2026-09-09 — three
+ * of six standing R9 warnings were backticked mentions (`ADR 0119` quoting boxel's
+ * correction marker, `ADR 0123` quoting the shape of a bare reference, `ADR-0134` naming a
+ * form that was rejected), and every one sat in an immutable body, so ADR-0019 left them
+ * permanently unfixable at the source. A warning floor nothing can clear is how a genuine
+ * seventh warning becomes invisible.
+ *
+ * Fenced blocks are deliberately NOT stripped. CLAUDE.md §2 requires an illustrative
+ * number in vendored text to use the `NNNN` placeholder precisely because the linter reads
+ * examples; exempting fences would retire that rule silently, and a template that cites a
+ * real decision is citing it. Mention-versus-use splits on the span, not on the fence.
  */
 const citableText = (text) =>
-  text.replace(/\]\([^)]*\)/g, ']()').replace(/\S*:\/\/\S*/g, '');
+  text.replace(CODE_SPAN, '').replace(/\]\([^)]*\)/g, ']()').replace(/\S*:\/\/\S*/g, '');
 
 /**
  * Ids cited in `text` that this repo is expected to own — cross-repo refs skipped.
@@ -217,6 +253,88 @@ export function parseFrontmatter(text) {
   return { ok: true, data, body: lines.slice(end + 1).join('\n') };
 }
 
+// --- governs (ADR-0030) ------------------------------------------------------
+
+/**
+ * Why one `governs` entry is malformed, or null when it is a usable glob.
+ *
+ * Shape only, from the frontmatter alone: whether the glob matches anything is decided by
+ * the names in a git tree, which this linter never sees (ADR-0030 decision 4), so that is
+ * `scripts/check-governs.mjs`'s question, not this one.
+ *
+ * A climbing glob is tested after normalising, because `src/../../x` names a path above
+ * the root while its raw text starts innocently. Braces and commas are refused because
+ * `parseScalar` splits an inline list on every comma: `[src/{a,b}/**]` arrives as the two
+ * broken globs `src/{a` and `b}/**`, so alternation is written as two entries instead.
+ */
+function governsEntryProblem(entry) {
+  if (typeof entry !== 'string' || entry === '') return 'is not a non-empty string';
+  if (posix.isAbsolute(entry) || /^[A-Za-z]:|^\\/.test(entry)) {
+    return 'is absolute; a glob is relative to the repo root';
+  }
+  if (posix.normalize(entry).split('/')[0] === '..') return 'climbs out of the repo root';
+  if (/[{},]/.test(entry)) {
+    return 'holds a brace or a comma, which the list parser splits on; write each alternative as its own entry';
+  }
+  return null;
+}
+
+/** A decision later work must still obey: in force, and a record rather than a slice. Named
+ *  once because the edit hook's query and `/audit`'s report must agree on it, or a record
+ *  could be reported ungoverned while never being delivered, or the reverse. */
+const isInForceDecision = (d) => d.ok && d.data.type !== 'slice' && IN_FORCE.includes(d.data.status);
+
+const asCitation = (root, doc) => ({ id: normId(doc.data.id), title: String(doc.data.title), path: relative(root, doc.path) });
+
+/**
+ * The in-force decisions that carry `governs`, each with its usable globs.
+ *
+ * Exported for `scripts/check-governs.mjs`, which builds `docs` from a git tree rather than
+ * from disk. Malformed entries are dropped rather than thrown on: R16 already fails the
+ * commit over them, and the edit hook must still answer for the well-formed entry beside
+ * one instead of crashing on the first edit. Slices are excluded for the reason R16 gives.
+ */
+export function inForceGovernance(docs) {
+  return docs
+    .filter((d) => isInForceDecision(d) && Array.isArray(d.data.governs))
+    .map((d) => ({ doc: d, globs: d.data.governs.filter((g) => governsEntryProblem(g) === null) }))
+    .filter(({ globs }) => globs.length > 0);
+}
+
+/**
+ * The in-force decisions governing one root-relative path, as `{ id, title, path }` with
+ * `path` root-relative (ADR-0030 decision 5).
+ *
+ * Computed at the point of use rather than read from a generated reverse index: on boxel's
+ * 320 records it costs 11 ms, and an index expanded to file paths would change on every
+ * source file added. Every `path` names a file that exists, because each comes from a
+ * record read off disk a moment ago; a deny naming a missing file was refused as prompt
+ * injection in every channel ADR-0030 measured.
+ *
+ * Matching is `path.posix.matchesGlob`, Node's own (ADR-0025), on posix separators because
+ * git names files that way on every platform. Its `**` does not enter dot-directories, so
+ * `.claude/hooks/**` governs the hooks and `**` alone does not.
+ */
+export function governingDecisions(root, rootRelative) {
+  return inForceGovernance(loadDocs(root))
+    .filter(({ globs }) => globs.some((glob) => posix.matchesGlob(rootRelative, glob)))
+    .map(({ doc }) => asCitation(root, doc));
+}
+
+/**
+ * The in-force decisions with no `governs` field, as `{ id, title, path }`: what `/audit`
+ * reports and never fails (ADR-0030 decision 1).
+ *
+ * Only an absent field counts. `governs: []` is the author stating the decision governs no
+ * file, as a process decision does, so reporting it would turn a considered answer into
+ * noise that hides the records nobody has scoped yet.
+ */
+export function ungovernedDecisions(root) {
+  return loadDocs(root)
+    .filter((d) => isInForceDecision(d) && d.data.governs === undefined)
+    .map((d) => asCitation(root, d));
+}
+
 // --- loading ----------------------------------------------------------------
 
 export function loadDocs(root) {
@@ -321,7 +439,7 @@ const rules = {
   // Severity splits on *why* the corpus is empty. No adr/ or slices/ at all means the
   // root is wrong — no repo using this method lacks both, so that is an error. Dirs that
   // exist but hold no documents are a correctly-scaffolded repo that has not written its
-  // first ADR yet; erroring there would fail `node scripts/lint-docs.mjs` during install, so it warns.
+  // first ADR yet; erroring there would fail `npm run lint` during install, so it warns.
   corpus(docs, root, report) {
     if (docs.length > 0) return;
     const present = DOC_DIRS.filter((d) => existsSync(join(root, d)));
@@ -584,6 +702,33 @@ const rules = {
     }
   },
 
+  // R16 — `governs` is well formed (ADR-0030 decision 1). A glob that is absolute or climbs
+  // out of the root can never match a tracked name, and one holding a brace arrives split
+  // in two by the inline-list parser: in each case the decision stops being delivered
+  // without a sound, which is how R14/R15 reported green for a release while opening no
+  // file (ADR-0021). Error rather than warning because the field is new, so no legacy
+  // corpus carries a malformed one and nothing has to be graded in.
+  //
+  // A slice may not carry it: a slice records what shipped, not what later work obeys,
+  // and a governed slice would be delivered beside the decision it implemented.
+  governs(docs, _root, report) {
+    for (const d of docs) {
+      if (!d.ok || d.data.governs === undefined) continue;
+      if (d.data.type === 'slice') {
+        report('error', d.path, 'R16 a slice carries governs; only decisions govern files (ADR-0030)');
+        continue;
+      }
+      if (!Array.isArray(d.data.governs)) {
+        report('error', d.path, `R16 governs must be a list of globs, not "${d.data.governs}"`);
+        continue;
+      }
+      for (const entry of d.data.governs) {
+        const problem = governsEntryProblem(entry);
+        if (problem !== null) report('error', d.path, `R16 governs entry ${JSON.stringify(entry)} ${problem}`);
+      }
+    }
+  },
+
   // R9 — prose cross-references. Warning only, deliberately: boxel carries 567 bare
   // references, some pointing at external or historical context. Failing the build on
   // those would make the linter something to disable rather than obey.
@@ -617,7 +762,37 @@ export function lint(root) {
   return { docs, findings };
 }
 
+/** `--governing <path>`: the query behind the edit hook, for a client that runs no hook and
+ *  for the deny that names it when its list is cut at the cap (ADR-0030 decisions 5, 6). */
+function printGoverning(argv) {
+  const path = argv[argv.indexOf('--governing') + 1];
+  if (path === undefined || path.startsWith('--')) {
+    console.error('lint-docs: --governing needs a root-relative path');
+    return 1;
+  }
+  // Normalised because the matcher is literal about spelling: `./src/a.ts` is `src/a.ts`.
+  const decisions = governingDecisions(process.cwd(), posix.normalize(path));
+  for (const d of decisions) console.log(`ADR-${d.id} "${d.title}" (${d.path})`);
+  if (decisions.length === 0) console.log(`no in-force decision governs ${path}`);
+  return 0;
+}
+
+/** `--ungoverned`: the report behind `/audit`. Exits 0 whatever it finds, because an
+ *  ungoverned decision is a gap to close by backfill, not a broken commit (ADR-0030). */
+function printUngoverned() {
+  const root = process.cwd();
+  const ungoverned = ungovernedDecisions(root);
+  const inForce = loadDocs(root).filter(isInForceDecision).length;
+  for (const d of ungoverned) console.log(`ADR-${d.id} "${d.title}" (${d.path})`);
+  console.log(ungoverned.length
+    ? `${ungoverned.length} of ${inForce} in-force decision(s) carry no governs`
+    : `every in-force decision carries governs (${inForce} of ${inForce})`);
+  return 0;
+}
+
 function main(argv) {
+  if (argv.includes('--governing')) return printGoverning(argv);
+  if (argv.includes('--ungoverned')) return printUngoverned();
   const quiet = argv.includes('--quiet');
   const roots = argv.filter((a) => !a.startsWith('--'));
   if (roots.length === 0) roots.push(process.cwd());
@@ -652,6 +827,6 @@ function main(argv) {
 
 // realpath, not a string compare on argv[1]: invoked through a bin symlink the naive form
 // silently does nothing, which is how `npx stele` shipped as a no-op (ADR-0015).
-if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exit(main(process.argv.slice(2)));
 }

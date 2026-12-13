@@ -101,7 +101,7 @@
 | 0034 | Stream the screenshot BMP to SD row-by-row instead of buffering the whole file in RAM | accepted |
 | 0035 | Stop logging captured credentials (and debug pointers) to Serial in the captive portal | accepted |
 | 0036 | WPA2-protect the dashboard SoftAP with an auto-generated per-device key | accepted |
-| 0037 | Fix literal \n in Serial logs, and guard against it with a source lint | accepted |
+| 0037 | Fix literal \\n in Serial logs, and guard against it with a source lint | accepted |
 | 0039 | Report per-target RAM/Flash usage in CI | accepted |
 | 0040 | Sniffer re-initialises WiFi on start; fails loud on a dead driver | accepted |
 | 0041 | MIFARE Classic magic (Gen1a backdoor) detection | accepted |
