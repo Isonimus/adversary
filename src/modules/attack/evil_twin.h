@@ -179,6 +179,16 @@ public:
      */
     uint8_t getTargetChannel() const { return targetChannel_; }
 
+    /**
+     * @brief Get target BSSID (6 bytes; zeroed when no BSSID was set).
+     *
+     * Added for the scope-override gate (ADR-0258, slice-0260) so the screen can
+     * check scope against the configured twin target without reaching into
+     * private state.
+     */
+    const uint8_t* getTargetBSSID() const { return targetBSSID_; }
+    bool hasTargetBSSID() const { return hasTargetBSSID_; }
+
 private:
     EvilTwinState state_ = EvilTwinState::IDLE;
     EvilTwinStats stats_;

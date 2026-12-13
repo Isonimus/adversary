@@ -20,6 +20,7 @@
 #include "ui/components/list_scroll_model.h"
 #include "ui/components/scrollable_list.h"
 #include "ui/components/action_menu.h"
+#include "ui/components/confirm_dialog.h"
 #include "config/config.h"
 #include "utils/mac_utils.h"
 #include "screen_interface.h"
@@ -82,6 +83,8 @@ public:
     void stop();
     bool startSniffer();
     bool startWithConfig();
+    // slice-0260: body of startWithConfig past the SSID check and the scope gate.
+    bool finalizeStart();
     
     bool isRunning() const;
     EvilTwinScreenState getScreenState() const { return screenState_; }
@@ -150,6 +153,7 @@ private:
     
     // UI Components
     ui::FooterHints footerHints_;
+    ui::ConfirmDialog scopeOverrideDialog_;  // slice-0260: out-of-scope prompt (ADR-0258)
 };
 
 } // namespace adversary
