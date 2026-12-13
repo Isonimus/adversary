@@ -32,7 +32,7 @@
 #include "../components/text_input_popup.h"
 #include "../components/toast_manager.h"
 #include "modules/session/session_store.h"
-#include "modules/session/sd_session_io.h"
+#include "modules/session/session_manager.h"
 #include "screen_interface.h"
 #include "scope_csv_picker_screen.h"
 
@@ -71,6 +71,7 @@ private:
         DeleteConfirm,
         DiscardConfirm,
         ActionsMenu,
+        OrphanRecovery,
     };
 
     void reloadSessions();
@@ -79,6 +80,9 @@ private:
     void finishWizard();
     void showClockWarn();
     void showDiscardConfirm();
+    void showDeleteConfirm();
+    void showOrphanRecovery();
+    void endOrphan();
     void onPickerDone(const char* chosen_path);
     void onNameSubmitted(const char* name);
     void setFooterForPhase();
@@ -92,23 +96,9 @@ private:
     bool needsRedraw_;
     Phase phase_;
 
-    // On-SD backend + store. The IO wrapper is a trivial device-only shim
-    // (its native sibling lives in the test suite); keeping both resident
-    // on the screen singleton avoids a global and matches captures_screen's
-    // own capture-registry access pattern.
-#ifdef ESP32
-    session::SdSessionIO io_;
-#else
-    // Native builds do not instantiate the screen; a stub member keeps the
-    // header compilable off-device without pulling the SD backend in.
-    struct NoopIO : public session::SessionIO {
-        size_t listIds(session::SessionId*, size_t) override { return 0; }
-        bool readMeta(const session::SessionId&, session::CurrentSession&) override { return false; }
-        bool writeMeta(const session::CurrentSession&) override { return false; }
-        bool removeSession(const session::SessionId&) override { return true; }
-    } io_;
-#endif
-    session::SessionStore store_;
+    // The store is owned by SessionManager (slice-0250) so the scope and REC
+    // callbacks and boot rehydration exist before this screen is ever shown.
+    session::SessionStore& store() { return session::SessionManager::instance().store(); }
 
     // Fixed-cap list caches; cleared on hide() per CLAUDE.md §3.5 rule 4.
     session::SessionSummary summaries_[MAX_LISTED_SESSIONS];
@@ -129,6 +119,7 @@ private:
     // Which row the ActionsMenu/DeleteConfirm targets.
     session::SessionId targetId_;
     bool targetIsActive_;
+    session::SessionId recoveryId_;  // orphan targeted by the OrphanRecovery prompt
 
     ListScrollModel scrollModel_;
     ui::FooterHints footerHints_;

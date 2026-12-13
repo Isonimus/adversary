@@ -16,19 +16,14 @@
 #include "sessions_screen.h"
 
 #include "hal/storage/sd_manager.h"
-#include "modules/session/scope_table.h"
-#include "modules/session/session_status.h"
 #include "utils/log.h"
-#ifdef ESP32
-#include "modules/session/sd_scope_io.h"
-#endif
-
 #ifdef ESP32
 #include <Arduino.h>
 #endif
 
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 namespace adversary {
 
@@ -42,6 +37,7 @@ constexpr char ACT_RESUME  = 'R';
 constexpr char ACT_END     = 'E';
 constexpr char ACT_DELETE  = 'D';
 constexpr char ACT_OPEN    = 'O';
+constexpr char ACT_DISCARD = 'X';
 
 // Pseudonymize wizard step: two selectable rows in a shared ScrollableList.
 // Row 0 is the on/off toggle (Enter flips it), row 1 is the Continue action
@@ -56,7 +52,6 @@ SessionsScreen::SessionsScreen()
     , shouldExit_(false)
     , needsRedraw_(true)
     , phase_(Phase::List)
-    , store_(io_)
     , summaryCount_(0)
     , hasActive_(false)
     , wizardRedact_(false)
@@ -64,6 +59,7 @@ SessionsScreen::SessionsScreen()
     wizardName_[0] = '\0';
     wizardScope_[0] = '\0';
     std::memset(targetId_.value, 0, sizeof(targetId_.value));
+    std::memset(recoveryId_.value, 0, sizeof(recoveryId_.value));
     std::memset(summaries_, 0, sizeof(summaries_));
     redactScroll_.setItemCount(REDACT_ROW_COUNT);
 }
@@ -71,25 +67,8 @@ SessionsScreen::SessionsScreen()
 SessionsScreen::~SessionsScreen() {}
 
 void SessionsScreen::init() {
-    // Scope lifecycle wiring (slice-0248). SessionStore is screen-local in
-    // slice-0247, so the screen owns the scope hook-up too: on activation the
-    // scope CSV is parsed into the process-wide ScopeTable singleton, and on
-    // end the table is cleared. Follower slices (REC indicator, NDJSON writer)
-    // read ScopeTable::instance() directly without needing a handle here.
-    store_.setOnSessionActivated([](const session::CurrentSession& s) {
-#ifdef ESP32
-        scope::ScopeTable::instance().load(scope::sdScopeIO(), s.scope_csv);
-#else
-        (void)s;  // Native builds never activate a session through this path.
-#endif
-        // REC indicator (slice-0249): flip the global flag so StatusBar draws
-        // the red dot on every screen while a session is recording.
-        session::onSessionActivatedForStatus(s);
-    });
-    store_.setOnSessionEnded([]() {
-        scope::ScopeTable::instance().clear();
-        session::onSessionEndedForStatus();
-    });
+    // Scope + REC callbacks live in SessionManager's constructor (slice-0250),
+    // armed from boot; nothing to wire here.
 }
 
 void SessionsScreen::show() {
@@ -99,6 +78,16 @@ void SessionsScreen::show() {
     phase_ = Phase::List;
     reloadSessions();
     setFooterForPhase();
+    // One-shot per boot: a multi-orphan or two-in-ten boot routes the operator
+    // here to decide; a silent single resume needs no prompt.
+    session::SessionManager& manager = session::SessionManager::instance();
+    const session::RehydrationOutcome outcome = manager.rehydrationOutcome();
+    if (outcome == session::RehydrationOutcome::MultipleOrphans ||
+        outcome == session::RehydrationOutcome::TwoInTenBlocked) {
+        recoveryId_ = manager.recoveryCandidate();
+        manager.clearRehydrationOutcome();
+        showOrphanRecovery();
+    }
 }
 
 void SessionsScreen::hide() {
@@ -116,8 +105,8 @@ void SessionsScreen::hide() {
 }
 
 void SessionsScreen::reloadSessions() {
-    summaryCount_ = store_.listSessions(summaries_, MAX_LISTED_SESSIONS);
-    hasActive_ = (store_.currentSession() != nullptr);
+    summaryCount_ = store().listSessions(summaries_, MAX_LISTED_SESSIONS);
+    hasActive_ = (store().currentSession() != nullptr);
     scrollModel_.setItemCount(static_cast<int>(listRowCount()));
     needsRedraw_ = true;
 }
@@ -175,7 +164,7 @@ void SessionsScreen::openActionsMenu() {
     actionsMenu_.setOnAction([this](char shortcut) {
         switch (shortcut) {
             case ACT_END:
-                store_.endSession();
+                store().endSession();
                 reloadSessions();
                 actionsMenu_.hide();
                 phase_ = Phase::List;
@@ -191,24 +180,7 @@ void SessionsScreen::openActionsMenu() {
                 break;
             case ACT_DELETE:
                 actionsMenu_.hide();
-                confirmDialog_.setSeverity(ui::ConfirmDialog::Severity::Destructive);
-                confirmDialog_.setQuestion("Delete session?");
-                confirmDialog_.clearDetails();
-                confirmDialog_.addDetail(targetId_.value);
-                confirmDialog_.setOnConfirm([this]() {
-                    store_.deleteSession(targetId_);
-                    confirmDialog_.hide();
-                    reloadSessions();
-                    phase_ = Phase::List;
-                    setFooterForPhase();
-                });
-                confirmDialog_.setOnCancel([this]() {
-                    confirmDialog_.hide();
-                    phase_ = Phase::List;
-                    setFooterForPhase();
-                });
-                confirmDialog_.show();
-                phase_ = Phase::DeleteConfirm;
+                showDeleteConfirm();
                 break;
             case ACT_OPEN:
                 // Read-only detail view is deferred to a follow-up slice; show
@@ -231,6 +203,90 @@ void SessionsScreen::openActionsMenu() {
     });
     actionsMenu_.show();
     phase_ = Phase::ActionsMenu;
+}
+
+void SessionsScreen::showDeleteConfirm() {
+    confirmDialog_.setSeverity(ui::ConfirmDialog::Severity::Destructive);
+    confirmDialog_.setQuestion("Delete session?");
+    confirmDialog_.clearDetails();
+    confirmDialog_.addDetail(targetId_.value);
+    confirmDialog_.setOnConfirm([this]() {
+        store().deleteSession(targetId_);
+        confirmDialog_.hide();
+        reloadSessions();
+        phase_ = Phase::List;
+        setFooterForPhase();
+    });
+    confirmDialog_.setOnCancel([this]() {
+        confirmDialog_.hide();
+        phase_ = Phase::List;
+        setFooterForPhase();
+    });
+    confirmDialog_.show();
+    phase_ = Phase::DeleteConfirm;
+}
+
+void SessionsScreen::endOrphan() {
+    const session::CurrentSession* current = store().currentSession();
+    const bool isCurrent =
+        current && std::strcmp(current->id.value, recoveryId_.value) == 0;
+    if (isCurrent) {
+        store().endSession();
+        return;
+    }
+    session::CurrentSession orphan{};
+    if (store().loadMeta(recoveryId_, orphan)) {
+        orphan.state = session::SessionState::Ended;
+        orphan.ended_at = std::time(nullptr);
+        store().saveMeta(orphan);
+    }
+}
+
+void SessionsScreen::showOrphanRecovery() {
+    // ActionMenu is the shared three-choice modal already used by this screen;
+    // ConfirmDialog is strictly yes/no. Discard routes through the standard
+    // Delete confirmation so a stray keypress cannot destroy a session.
+    actionsMenu_.clearItems();
+    actionsMenu_.setTitle("Recover session");
+    actionsMenu_.addItem(ACT_RESUME,  "Resume",  true);
+    actionsMenu_.addItem(ACT_END,     "End",     true);
+    actionsMenu_.addItem(ACT_DISCARD, "Discard", true);
+    actionsMenu_.setOnAction([this](char shortcut) {
+        actionsMenu_.hide();
+        phase_ = Phase::List;
+        switch (shortcut) {
+            case ACT_RESUME: {
+                const session::CurrentSession* current = store().currentSession();
+                const bool isCurrent =
+                    current && std::strcmp(current->id.value, recoveryId_.value) == 0;
+                // Already installed in RAM when it was the multi-orphan pick.
+                if (!isCurrent) store().resumeSession(recoveryId_);
+                break;
+            }
+            case ACT_END:
+                endOrphan();
+                break;
+            case ACT_DISCARD:
+                targetId_ = recoveryId_;
+                showDeleteConfirm();
+                break;
+        }
+        reloadSessions();
+        if (phase_ == Phase::List) setFooterForPhase();
+        needsRedraw_ = true;
+    });
+    actionsMenu_.setOnDismiss([this]() {
+        // ESC on the recovery prompt treats the orphan as Ended. Otherwise the
+        // Active meta stays on disk and blocks createSession until the operator
+        // manually ends or deletes it from the list (slice-0250 gap).
+        endOrphan();
+        phase_ = Phase::List;
+        reloadSessions();
+        setFooterForPhase();
+        needsRedraw_ = true;
+    });
+    actionsMenu_.show();
+    phase_ = Phase::OrphanRecovery;
 }
 
 void SessionsScreen::startWizard() {
@@ -317,7 +373,7 @@ void SessionsScreen::showClockWarn() {
     confirmDialog_.addDetail("Timestamps use RTC only");
     confirmDialog_.setOnConfirm([this]() {
         session::SessionId id{};
-        const bool ok = store_.createSession(wizardName_, wizardScope_, wizardRedact_,
+        const bool ok = store().createSession(wizardName_, wizardScope_, wizardRedact_,
                                              clock::ClockSource::RTC_ONLY, &id);
         ToastManager::getInstance().show(
             ok ? "Session created" : "Failed to create session",
@@ -346,7 +402,7 @@ void SessionsScreen::finishWizard() {
         return;
     }
     session::SessionId id{};
-    const bool ok = store_.createSession(wizardName_, wizardScope_,
+    const bool ok = store().createSession(wizardName_, wizardScope_,
                                          wizardRedact_, src, &id);
     ToastManager::getInstance().show(
         ok ? "Session created" : "Failed to create session",
@@ -372,6 +428,7 @@ bool SessionsScreen::handleInput(char key) {
         case Phase::ClockWarn:
             return confirmDialog_.handleInput(key);
         case Phase::ActionsMenu:
+        case Phase::OrphanRecovery:
             return actionsMenu_.handleInput(key);
         case Phase::ScopePicker: {
             const bool consumed = scopePicker_.handleInput(key);

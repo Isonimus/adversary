@@ -60,6 +60,10 @@ struct CurrentSession {
     clock::ClockSource clock_source_at_start;
     SessionState state;
     char hmac_key_hex[SESSION_HMAC_HEX_LEN];
+    // Reboot-recovery bookkeeping (slice-0250). Additive meta fields: absent
+    // on metas written by slices 0247-0249, which parse as 0 (never resumed).
+    time_t last_resumed_at;  // 0 if never resumed
+    uint8_t resume_count;    // saturates at 255
 };
 
 // One row per saved session, for the SessionsScreen list. The summary numbers
@@ -119,13 +123,20 @@ using OnSessionActivated = void (*)(const CurrentSession& session);
 /// "empty" between engagements.
 using OnSessionEnded = void (*)();
 
+/// Callback fired when a session is re-installed as active after a reboot
+/// (slice-0250), after `OnSessionActivated`. A function pointer rather than an
+/// EventBus event: the NDJSON writer that would log RESUMED_AFTER_REBOOT does
+/// not exist yet.
+using OnSessionResumed = void (*)(const CurrentSession& session);
+
 class SessionStore {
 public:
     /// Construct bound to the given backend (device SD or test stub). Not a
     /// singleton: the device build creates one at startup and owns it.
     explicit SessionStore(SessionIO& io);
 
-    /// Create a new session. Fails if a session is already active, or if the
+    /// Create a new session. Fails if a session is already active (in RAM or,
+    /// as an orphan not yet rehydrated, on disk), or if the
     /// backend write fails. Allocates a new SessionId formed from the
     /// device clock (`<yyyymmdd_hhmmss>`) and a 16-bit random nonce.
     bool createSession(const char* name,
@@ -134,7 +145,8 @@ public:
                        clock::ClockSource source_at_start,
                        SessionId* out_id);
 
-    /// Mark an ended session active again, clearing `ended_at`. Fails if the
+    /// Mark a session active again, clearing `ended_at` and bumping the resume
+    /// bookkeeping (`resume_count`, `last_resumed_at`). Fails if the
     /// id does not exist on disk, if a different session is already active,
     /// or if the backend write fails.
     bool resumeSession(const SessionId& id);
@@ -162,6 +174,20 @@ public:
     /// nullptr. Fired at the end of createSession and resumeSession, after
     /// the in-RAM CurrentSession is in place.
     void setOnSessionActivated(OnSessionActivated cb) { onActivated_ = cb; }
+
+    /// Install the resumed-after-reboot callback (slice-0250). Default nullptr.
+    void setOnSessionResumed(OnSessionResumed cb) { onResumed_ = cb; }
+
+    /// Install `session` as the in-RAM active session without any I/O and
+    /// without the createSession invariants: the session already exists on
+    /// disk (boot rehydration). Fires `onActivated` then `onResumed`.
+    void installActiveFromDisk(const CurrentSession& session);
+
+    /// Read one session's full meta (including resume bookkeeping).
+    bool loadMeta(const SessionId& id, CurrentSession& out) { return io_.readMeta(id, out); }
+
+    /// Persist `session`'s meta as-is, without touching the in-RAM handle.
+    bool saveMeta(const CurrentSession& session) { return io_.writeMeta(session); }
 
     /// Install the session-ended callback (slice-0248). The default is
     /// nullptr. Fired at the end of endSession, after the state flip is
@@ -201,6 +227,7 @@ private:
     OnSessionDeleted onDeleted_;
     OnSessionActivated onActivated_;
     OnSessionEnded onEnded_;
+    OnSessionResumed onResumed_;
     IdGenerator idGenerator_;
     HmacGenerator hmacGenerator_;
     NowFn nowFn_;
@@ -208,6 +235,7 @@ private:
     void generateId_(SessionId& out) const;
     void generateHmac_(char* out_hex, size_t cap) const;
     time_t now_() const;
+    bool diskHasActiveSession_();
 };
 
 }  // namespace session

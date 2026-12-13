@@ -23,6 +23,9 @@ namespace {
 
 constexpr uint8_t SCHEMA_VERSION = 1;
 constexpr size_t HMAC_KEY_BYTES = 32;
+constexpr uint8_t MAX_RESUME_COUNT = 255;
+// Matches the listSessions walk ceiling: one fixed stack array, no growth.
+constexpr size_t MAX_DISK_SCAN = 32;
 
 // Default id generator: "<yyyymmdd_hhmmss>_<4hex>". Only called from the
 // store itself, which has already clamped tests via setIdGeneratorForTest.
@@ -108,6 +111,7 @@ SessionStore::SessionStore(SessionIO& io)
     , onDeleted_(nullptr)
     , onActivated_(nullptr)
     , onEnded_(nullptr)
+    , onResumed_(nullptr)
     , idGenerator_(defaultIdGenerator)
     , hmacGenerator_(defaultHmacGenerator)
     , nowFn_(defaultNow) {}
@@ -134,6 +138,8 @@ size_t SessionStore::serializeMeta(const CurrentSession& s, char* out_buf, size_
     doc["redact_on_export"] = s.redact_on_export;
     doc["clock_source_at_start"] = clock::toString(s.clock_source_at_start);
     doc["hmac_key_hex"] = s.hmac_key_hex;
+    doc["last_resumed_at"] = static_cast<uint32_t>(s.last_resumed_at);
+    doc["resume_count"] = s.resume_count;
     // days[] is reserved for the per-day NDJSON rotation slice (ADR-0246
     // decision 8). Emit an empty array so the schema is complete from day
     // one; the v7 subscript-to form replaces the deprecated createNestedArray.
@@ -175,6 +181,10 @@ bool SessionStore::parseMeta(const char* json, CurrentSession& out) {
     out.ended_at = static_cast<time_t>(doc["ended_at"].as<uint32_t>());
     out.redact_on_export = doc["redact_on_export"].as<bool>();
     copyField(out.hmac_key_hex, SESSION_HMAC_HEX_LEN, hmac);
+    // Missing on pre-slice-0250 metas: ArduinoJson yields 0, the correct
+    // "never resumed" default.
+    out.last_resumed_at = static_cast<time_t>(doc["last_resumed_at"].as<uint32_t>());
+    out.resume_count = doc["resume_count"].as<uint8_t>();
     return true;
 }
 
@@ -187,6 +197,10 @@ bool SessionStore::createSession(const char* name,
     // silently retiring the first is the only way the caller finds out their
     // state model is off. endSession() must come first.
     if (hasCurrent_) return false;
+    // An Active meta on disk that is not in RAM is an unrehydrated orphan
+    // (slice-0250): stacking a second [REC] session on it is the bug this
+    // closes, so refuse rather than guess.
+    if (diskHasActiveSession_()) return false;
 
     CurrentSession s{};
     generateId_(s.id);
@@ -214,11 +228,30 @@ bool SessionStore::resumeSession(const SessionId& id) {
     if (!io_.readMeta(id, s)) return false;
     s.state = SessionState::Active;
     s.ended_at = 0;
+    s.last_resumed_at = now_();
+    if (s.resume_count < MAX_RESUME_COUNT) ++s.resume_count;
     if (!io_.writeMeta(s)) return false;
     current_ = s;
     hasCurrent_ = true;
     if (onActivated_) onActivated_(current_);
     return true;
+}
+
+void SessionStore::installActiveFromDisk(const CurrentSession& session) {
+    current_ = session;
+    hasCurrent_ = true;
+    if (onActivated_) onActivated_(current_);
+    if (onResumed_) onResumed_(current_);
+}
+
+bool SessionStore::diskHasActiveSession_() {
+    SessionId ids[MAX_DISK_SCAN];
+    const size_t n = io_.listIds(ids, MAX_DISK_SCAN);
+    for (size_t i = 0; i < n; ++i) {
+        CurrentSession s{};
+        if (io_.readMeta(ids[i], s) && s.state == SessionState::Active) return true;
+    }
+    return false;
 }
 
 bool SessionStore::endSession() {

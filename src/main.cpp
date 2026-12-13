@@ -27,6 +27,7 @@
 #include "ui/components/menu.h"
 #include "modules/storage/capture_registry.h"
 #include "modules/storage/settings_manager.h"
+#include "modules/session/session_manager.h"
 #include "modules/notification/notification_manager.h"
 #include "modules/wifi/wifi_connection.h"
 #include "ui/components/toast_manager.h"
@@ -468,6 +469,11 @@ void setup() {
 
         // Initialize time management (load rough estimate from last sync)
         adversary::TimeManager::getInstance().loadFromSD();
+
+        // Reconcile sessions left Active by a reboot (slice-0250). After the time
+        // restore so the two-in-ten gate compares sane clocks, before any screen
+        // so the REC dot is correct from the first frame.
+        adversary::session::SessionManager::instance().rehydrateOnBoot();
     }
     delay(200);
 
