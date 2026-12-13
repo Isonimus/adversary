@@ -385,6 +385,10 @@ bool HandshakeScreen::handleInput(char key) {
     if (confirmDialog_.isVisible()) {
         return confirmDialog_.handleInput(key);
     }
+    // slice-0261 (ADR-0258): the scope-override prompt is modal with the same posture.
+    if (scopeOverrideDialog_.isVisible()) {
+        return scopeOverrideDialog_.handleInput(key);
+    }
 
     // Footer hints: focus navigation + action dispatch
     {
@@ -424,7 +428,7 @@ bool HandshakeScreen::handleInput(char key) {
                     handleConfigEdit(+1);
                     return true;
                 case ui::ConfigKeyAction::Activate:  // ENTER on START
-                    if (isAutoHunt() || hasTarget_) startCapture();
+                    if (isAutoHunt() || hasTarget_) requestStartCapture();
                     return true;
                 case ui::ConfigKeyAction::Navigate:  // ENTER on Target: open the WiFi scanner
                     ScreenManager::getInstance().navigateTo(ScreenId::SCANNER);
@@ -617,6 +621,47 @@ void HandshakeScreen::handleConfigEdit(int delta) {
                                (timeoutSecs_ == 120) ? 60  : 120;
             break;
     }
+}
+
+void HandshakeScreen::requestStartCapture() {
+    // Auto Hunt path keeps the per-candidate pre-gate inside selectNextTarget
+    // (slice-0256); no single-target BSSID to gate on at start.
+    if (isAutoHunt()) {
+        startCapture();
+        return;
+    }
+    if (!hasTarget_) return;
+
+    const auto gate = session::evaluateScopeGate(targetSsid_, targetBssid_, targetChannel_);
+    if (gate == session::ScopeGateResult::Allowed) {
+        startCapture();
+        return;
+    }
+
+    char ssidLine[48];
+    std::snprintf(ssidLine, sizeof(ssidLine), "SSID: %s",
+                  targetSsid_[0] ? targetSsid_ : "(hidden)");
+    char bssidLine[32];
+    std::snprintf(bssidLine, sizeof(bssidLine),
+                  "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
+                  targetBssid_[0], targetBssid_[1], targetBssid_[2],
+                  targetBssid_[3], targetBssid_[4], targetBssid_[5]);
+
+    scopeOverrideDialog_.setSeverity(ui::ConfirmDialog::Severity::Warning);
+    scopeOverrideDialog_.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
+    scopeOverrideDialog_.clearDetails();
+    scopeOverrideDialog_.addDetail(ssidLine);
+    scopeOverrideDialog_.addDetail(bssidLine);
+    scopeOverrideDialog_.addDetail("This will be logged.");
+    scopeOverrideDialog_.setOnConfirm([this]() {
+        session::publishScopeOverride(targetSsid_, targetBssid_, targetChannel_,
+                                      "manual_handshake_start");
+        startCapture();
+        needsRedraw_ = true;
+    });
+    scopeOverrideDialog_.setOnCancel([this]() { needsRedraw_ = true; });
+    scopeOverrideDialog_.show();
+    needsRedraw_ = true;
 }
 
 void HandshakeScreen::startCapture() {
@@ -1573,6 +1618,9 @@ void HandshakeScreen::render(Canvas& canvas) {
     
     footerHints_.render(canvas);
     confirmDialog_.render(canvas);  // confirm overlay floats above everything (ADR-0085)
+    // slice-0261 (ADR-0258): scope-override prompt overlays everything as well; the
+    // two confirm dialogs are never both visible, so drawing both is cheap when neither is up.
+    scopeOverrideDialog_.render(canvas);
 #else
     (void)canvas;
 #endif

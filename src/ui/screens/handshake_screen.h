@@ -179,6 +179,9 @@ private:
 
     // Capture control
     void startCapture();
+    // slice-0261: Manual-mode scope gate wrapper. Auto Hunt delegates straight through
+    // (its per-candidate pre-gate already filters inside selectNextTarget).
+    void requestStartCapture();
     void stopCapture();
     void saveHandshake();
     void onHandshakeCaptured(const SessionHandshakeEntry& hs);
@@ -355,6 +358,7 @@ private:
     
     ui::FooterHints footerHints_;
     ui::ConfirmDialog confirmDialog_;  // shared delete-handshake confirm overlay (ADR-0085)
+    ui::ConfirmDialog scopeOverrideDialog_;  // slice-0261: Manual-mode out-of-scope prompt (ADR-0258)
 
     // Autohunt rolling status line (ADR-0164, slice-0165). Buffer holds the most
     // recent engine or screen moment, rendered inline after "Xs remaining". The

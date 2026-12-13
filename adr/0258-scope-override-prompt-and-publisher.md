@@ -99,3 +99,14 @@ prompt wording ("Target out of scope. Override?") without binding it to a screen
 - On-device verification (operator flows a session with a 1-BSSID scope, starts each
   attack, confirms both decline and accept paths) remains tracked as an ADR-0246
   verification item.
+
+## Amendment — 2026-12-13: Karma removed from the rollout
+
+The Karma AP screen has no target identity: it answers probe requests opportunistically
+and has no configured SSID / BSSID / channel, so there is no scope key to evaluate at
+start. The four-screen plan is amended to three (deauth, evil_twin, handshake_manual).
+A per-captured-probe gate, if ever wanted, is a distinct design and belongs in its own
+ADR. The rollout also lands one screen per slice (slice-0259 helper + deauth,
+slice-0260 evil_twin, slice-0261 handshake_manual) rather than one bundled commit;
+every site routes through the same helper so the audit shape is preserved regardless
+of commit boundary.
