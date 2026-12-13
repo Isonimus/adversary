@@ -28,6 +28,7 @@
 #include "modules/storage/handshake_metadata.h"
 #include "modules/wifi/wifi_scanner.h"
 #include "modules/session/scope_table.h"
+#include "modules/session/scope_pub.h"
 #include "core/event_bus.h"
 #include "core/event_data.h"
 #include "core/event_types.h"
@@ -862,25 +863,6 @@ void HandshakeScreen::setAutoHuntState(AutoHuntState newState) {
     autoStateStart_ = millis();
 }
 
-namespace {
-
-// slice-0256: publish a SCOPE_REJECTED event for an out-of-scope autohunt
-// candidate. File-local until a second publisher lands (rule-of-three).
-void publishScopeRejected(const char* ssid, const uint8_t bssid[6],
-                          uint8_t channel, const char* reason) {
-    EventData e(EventType::SCOPE_REJECTED);
-    e.payload.scope.kind = 1;  // Bssid: the candidate's identity on air
-    std::strncpy(e.payload.scope.ssid, ssid ? ssid : "", sizeof(e.payload.scope.ssid) - 1);
-    e.payload.scope.ssid[sizeof(e.payload.scope.ssid) - 1] = '\0';
-    std::memcpy(e.payload.scope.bssid, bssid, 6);
-    e.payload.scope.channel = channel;
-    std::strncpy(e.payload.scope.reason, reason, sizeof(e.payload.scope.reason) - 1);
-    e.payload.scope.reason[sizeof(e.payload.scope.reason) - 1] = '\0';
-    EventBus::getInstance().publish(e);
-}
-
-}  // namespace
-
 bool HandshakeScreen::selectNextTarget() {
 #ifdef ESP32
     // Get scan results
@@ -937,7 +919,7 @@ bool HandshakeScreen::selectNextTarget() {
                 scopeTable.in_scope(scope::Target::ssid(ssidCstr));
             if (!inScope) {
                 skippedOutOfScope_++;
-                publishScopeRejected(ssidCstr, bssid, rec->primary, "autohunt_out_of_scope");
+                session::publishScopeRejected(ssidCstr, bssid, rec->primary, "autohunt_out_of_scope");
                 continue;
             }
         }

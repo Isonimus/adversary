@@ -1,0 +1,84 @@
+/**
+ * @file scope_pub.h
+ * @brief Shared scope gate predicate + SCOPE_REJECTED / SCOPE_OVERRIDE publishers.
+ *
+ * ADR-0258: autohunt (slice-0256) and the four manual attack screens
+ * (slice-0259-0262) all need the same yes/no scope check and the same audit
+ * publish shape. One header-only helper keeps them in lockstep so a change to
+ * the audit field order touches exactly one file. The payload shape is
+ * `ScopeDecisionEventData` (core/event_data.h); publishers write via
+ * EventBus::publish so the main-loop dispatch stays single-threaded.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <cstring>
+
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
+#include "modules/session/scope_table.h"
+
+namespace adversary {
+namespace session {
+
+/// Result of the gate check at a manual attack's start path.
+enum class ScopeGateResult : uint8_t {
+    Allowed,       ///< Scope table is empty, or the target matched on BSSID or SSID.
+    NeedsPrompt,   ///< Scope is active and the target matched nothing — prompt the operator.
+};
+
+/// Pure predicate: empty table always allows (no active session scope);
+/// otherwise a BSSID or SSID match allows and anything else needs a prompt.
+/// Mirrors the autohunt pre-gate in handshake_screen.cpp selectNextTarget().
+inline ScopeGateResult evaluateScopeGate(const char* ssid, const uint8_t bssid[6],
+                                         uint8_t /*channel*/) {
+    auto& table = scope::ScopeTable::instance();
+    if (table.size() == 0) return ScopeGateResult::Allowed;
+
+    const bool bssidMatch = table.in_scope(
+        scope::Target::bssid(bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]));
+    if (bssidMatch) return ScopeGateResult::Allowed;
+
+    if (ssid && ssid[0] != '\0' && table.in_scope(scope::Target::ssid(ssid))) {
+        return ScopeGateResult::Allowed;
+    }
+    return ScopeGateResult::NeedsPrompt;
+}
+
+namespace detail {
+
+/// One impl serves both SCOPE_REJECTED and SCOPE_OVERRIDE: they carry identical
+/// payloads and differ only in the EventType the downstream classifier uses.
+inline void publishScopeDecision(EventType type, const char* ssid,
+                                 const uint8_t bssid[6], uint8_t channel,
+                                 const char* reason) {
+    EventData e(type);
+    e.payload.scope.kind = 1;  // Bssid: the target's identity on air
+    std::strncpy(e.payload.scope.ssid, ssid ? ssid : "", sizeof(e.payload.scope.ssid) - 1);
+    e.payload.scope.ssid[sizeof(e.payload.scope.ssid) - 1] = '\0';
+    std::memcpy(e.payload.scope.bssid, bssid, 6);
+    e.payload.scope.channel = channel;
+    std::strncpy(e.payload.scope.reason, reason ? reason : "",
+                 sizeof(e.payload.scope.reason) - 1);
+    e.payload.scope.reason[sizeof(e.payload.scope.reason) - 1] = '\0';
+    EventBus::getInstance().publish(e);
+}
+
+}  // namespace detail
+
+/// Publish SCOPE_REJECTED for a silently-filtered autohunt candidate.
+inline void publishScopeRejected(const char* ssid, const uint8_t bssid[6],
+                                 uint8_t channel, const char* reason) {
+    detail::publishScopeDecision(EventType::SCOPE_REJECTED, ssid, bssid, channel, reason);
+}
+
+/// Publish SCOPE_OVERRIDE after the operator accepted an out-of-scope override.
+inline void publishScopeOverride(const char* ssid, const uint8_t bssid[6],
+                                 uint8_t channel, const char* reason) {
+    detail::publishScopeDecision(EventType::SCOPE_OVERRIDE, ssid, bssid, channel, reason);
+}
+
+}  // namespace session
+}  // namespace adversary

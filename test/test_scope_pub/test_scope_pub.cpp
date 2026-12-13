@@ -1,0 +1,153 @@
+/**
+ * @file test_scope_pub.cpp
+ * @brief Native unit tests for the shared scope gate + publishers (ADR-0258, slice-0259).
+ */
+
+#include <unity.h>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
+#include "modules/session/scope_pub.h"
+#include "modules/session/scope_table.h"
+
+using namespace adversary;
+
+// ---- Fixture: in-memory ScopeIO feeding canned CSV lines --------------------
+
+namespace {
+
+struct FakeScopeIO : public scope::ScopeIO {
+    std::vector<std::string> lines;
+    bool readLines(const char* /*path*/,
+                   void (*on_line)(const char*, size_t, void*),
+                   void* ctx) override {
+        for (size_t i = 0; i < lines.size(); ++i) {
+            on_line(lines[i].c_str(), i + 1, ctx);
+        }
+        return true;
+    }
+};
+
+struct CapturedEvent {
+    EventType type;
+    ScopeDecisionEventData scope;
+};
+
+std::vector<CapturedEvent> captured;
+EventBus::HandlerId handler_rejected = 0;
+EventBus::HandlerId handler_override = 0;
+
+void installCaptureHandlers() {
+    handler_rejected = EventBus::getInstance().subscribe(
+        EventType::SCOPE_REJECTED,
+        [](const EventData& e) {
+            captured.push_back({EventType::SCOPE_REJECTED, e.payload.scope});
+        });
+    handler_override = EventBus::getInstance().subscribe(
+        EventType::SCOPE_OVERRIDE,
+        [](const EventData& e) {
+            captured.push_back({EventType::SCOPE_OVERRIDE, e.payload.scope});
+        });
+}
+
+}  // namespace
+
+void setUp() {
+    scope::ScopeTable::instance().clear();
+    EventBus::getInstance().reset();
+    captured.clear();
+    installCaptureHandlers();
+}
+
+void tearDown() {
+    EventBus::getInstance().reset();
+    scope::ScopeTable::instance().clear();
+    captured.clear();
+}
+
+// ---- evaluateScopeGate ------------------------------------------------------
+
+void test_evaluate_gate_empty_table_allows() {
+    uint8_t bssid[6] = {1, 2, 3, 4, 5, 6};
+    const auto r = session::evaluateScopeGate("AnyAp", bssid, 6);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(session::ScopeGateResult::Allowed),
+                          static_cast<int>(r));
+}
+
+void test_evaluate_gate_bssid_match_allows() {
+    FakeScopeIO io;
+    io.lines.push_back("bssid,aa:bb:cc:dd:ee:ff,TargetAP");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)scope::ScopeTable::instance().size());
+
+    uint8_t bssid[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    const auto r = session::evaluateScopeGate("Whatever", bssid, 11);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(session::ScopeGateResult::Allowed),
+                          static_cast<int>(r));
+}
+
+void test_evaluate_gate_ssid_match_allows() {
+    FakeScopeIO io;
+    io.lines.push_back("ssid,CoffeeNet,Allowed");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+
+    uint8_t bssid[6] = {9, 9, 9, 9, 9, 9};
+    const auto r = session::evaluateScopeGate("CoffeeNet", bssid, 1);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(session::ScopeGateResult::Allowed),
+                          static_cast<int>(r));
+}
+
+void test_evaluate_gate_no_match_prompts() {
+    FakeScopeIO io;
+    io.lines.push_back("bssid,aa:bb:cc:dd:ee:ff,TargetAP");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+
+    uint8_t bssid[6] = {1, 2, 3, 4, 5, 6};
+    const auto r = session::evaluateScopeGate("OtherAP", bssid, 6);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(session::ScopeGateResult::NeedsPrompt),
+                          static_cast<int>(r));
+}
+
+// ---- publishers -------------------------------------------------------------
+
+void test_publish_scope_rejected_shapes_event() {
+    uint8_t bssid[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    session::publishScopeRejected("Victim", bssid, 11, "autohunt_out_of_scope");
+    TEST_ASSERT_EQUAL_size_t(1, captured.size());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(EventType::SCOPE_REJECTED),
+                          static_cast<int>(captured[0].type));
+    TEST_ASSERT_EQUAL_UINT8(1, captured[0].scope.kind);
+    TEST_ASSERT_EQUAL_STRING("Victim", captured[0].scope.ssid);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(bssid, captured[0].scope.bssid, 6);
+    TEST_ASSERT_EQUAL_UINT8(11, captured[0].scope.channel);
+    TEST_ASSERT_EQUAL_STRING("autohunt_out_of_scope", captured[0].scope.reason);
+}
+
+void test_publish_scope_override_shapes_event() {
+    uint8_t bssid[6] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+    session::publishScopeOverride("Target", bssid, 6, "manual_deauth_start");
+    TEST_ASSERT_EQUAL_size_t(1, captured.size());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(EventType::SCOPE_OVERRIDE),
+                          static_cast<int>(captured[0].type));
+    TEST_ASSERT_EQUAL_UINT8(1, captured[0].scope.kind);
+    TEST_ASSERT_EQUAL_STRING("Target", captured[0].scope.ssid);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(bssid, captured[0].scope.bssid, 6);
+    TEST_ASSERT_EQUAL_UINT8(6, captured[0].scope.channel);
+    TEST_ASSERT_EQUAL_STRING("manual_deauth_start", captured[0].scope.reason);
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_evaluate_gate_empty_table_allows);
+    RUN_TEST(test_evaluate_gate_bssid_match_allows);
+    RUN_TEST(test_evaluate_gate_ssid_match_allows);
+    RUN_TEST(test_evaluate_gate_no_match_prompts);
+    RUN_TEST(test_publish_scope_rejected_shapes_event);
+    RUN_TEST(test_publish_scope_override_shapes_event);
+    return UNITY_END();
+}
