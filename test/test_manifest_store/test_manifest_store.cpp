@@ -339,6 +339,106 @@ void test_open_recovers_interrupted_compaction_temp() {
     TEST_ASSERT_EQUAL_STRING("Survivor", out.ssid);
 }
 
+// ---- session_tag (slice-0257) ----------------------------------------------
+
+void test_record_still_256_bytes_with_session_tag() {
+    TEST_ASSERT_EQUAL_UINT32(256, (uint32_t)sizeof(HandshakeRecord));
+}
+
+void test_session_tag_helpers_set_and_clear() {
+    uint8_t bssid[6] = {1, 2, 3, 4, 5, 6};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    const char* id = "20261213_104500_ab12";  // 20 chars, canonical format
+    TEST_ASSERT_TRUE(handshakeRecordSetSessionTag(r, id));
+    TEST_ASSERT_EQUAL_STRING(id, r.session_tag);
+    TEST_ASSERT_TRUE(r.flags2 & RF2_HAS_SESSION_TAG);
+    handshakeRecordSeal(r);
+    TEST_ASSERT_TRUE(handshakeRecordValid(r));
+
+    handshakeRecordClearSessionTag(r);
+    TEST_ASSERT_EQUAL_STRING("", r.session_tag);
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_TRUE(handshakeRecordValid(r));  // CRC covered span unchanged
+}
+
+void test_session_tag_set_rejects_oversize_and_empty() {
+    uint8_t bssid[6] = {2, 2, 2, 2, 2, 2};
+    HandshakeRecord r = makeRecord(bssid, "N");
+    TEST_ASSERT_FALSE(handshakeRecordSetSessionTag(r, nullptr));
+    TEST_ASSERT_FALSE(handshakeRecordSetSessionTag(r, ""));
+    char tooLong[SESSION_TAG_LEN + 2];
+    memset(tooLong, 'x', sizeof(tooLong) - 1);
+    tooLong[sizeof(tooLong) - 1] = '\0';
+    TEST_ASSERT_FALSE(handshakeRecordSetSessionTag(r, tooLong));
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+}
+
+void test_pre_v2_record_reads_tag_as_empty() {
+    uint8_t bssid[6] = {3, 3, 3, 3, 3, 3};
+    HandshakeRecord r = makeRecord(bssid, "Legacy");
+    // Pre-slice-0257 record: flags2 = 0, session_tag zeroed (already by {}).
+    handshakeRecordSeal(r);
+    TEST_ASSERT_TRUE(handshakeRecordValid(r));
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING("", r.session_tag);
+}
+
+void test_manifest_clear_session_tag_matches_subset() {
+    ManifestStore m;
+    TEST_ASSERT_TRUE(m.open(kPath));
+
+    const char* idA = "20261213_104500_a001";
+    const char* idB = "20261213_104500_b002";
+
+    auto appendTagged = [&](uint8_t seed, const char* ssid, const char* id) {
+        uint8_t bssid[6] = {seed, seed, seed, seed, seed, seed};
+        HandshakeRecord rec = makeRecord(bssid, ssid);
+        handshakeRecordSetSessionTag(rec, id);
+        TEST_ASSERT_TRUE(m.append(rec));
+    };
+    appendTagged(0xA1, "A-one", idA);
+    appendTagged(0xA2, "A-two", idA);
+    appendTagged(0xB1, "B-one", idB);
+
+    const int cleared = m.clearSessionTag(idA);
+    TEST_ASSERT_EQUAL_INT(2, cleared);
+
+    HandshakeRecord r0, r1, r2;
+    TEST_ASSERT_TRUE(m.readAt(0, r0));
+    TEST_ASSERT_TRUE(m.readAt(1, r1));
+    TEST_ASSERT_TRUE(m.readAt(2, r2));
+
+    TEST_ASSERT_TRUE(handshakeRecordValid(r0));
+    TEST_ASSERT_TRUE(handshakeRecordValid(r1));
+    TEST_ASSERT_TRUE(handshakeRecordValid(r2));
+
+    TEST_ASSERT_FALSE(r0.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING("", r0.session_tag);
+    TEST_ASSERT_FALSE(r1.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING("", r1.session_tag);
+
+    TEST_ASSERT_TRUE(r2.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING(idB, r2.session_tag);
+}
+
+void test_manifest_clear_session_tag_missing_id_is_noop() {
+    ManifestStore m;
+    TEST_ASSERT_TRUE(m.open(kPath));
+
+    const char* idA = "20261213_104500_a001";
+    uint8_t bssid[6] = {7, 7, 7, 7, 7, 7};
+    HandshakeRecord rec = makeRecord(bssid, "Only");
+    handshakeRecordSetSessionTag(rec, idA);
+    TEST_ASSERT_TRUE(m.append(rec));
+
+    TEST_ASSERT_EQUAL_INT(0, m.clearSessionTag("20261213_104500_zzzz"));
+
+    HandshakeRecord check;
+    TEST_ASSERT_TRUE(m.readAt(0, check));
+    TEST_ASSERT_TRUE(check.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING(idA, check.session_tag);
+}
+
 void test_open_rejects_bad_magic() {
     FILE* f = fopen(kPath, "w");
     TEST_ASSERT_NOT_NULL(f);
@@ -374,5 +474,11 @@ int main() {
     RUN_TEST(test_compact_drops_tombstones_and_preserves_order_and_flags);
     RUN_TEST(test_open_recovers_interrupted_compaction_temp);
     RUN_TEST(test_open_rejects_bad_magic);
+    RUN_TEST(test_record_still_256_bytes_with_session_tag);
+    RUN_TEST(test_session_tag_helpers_set_and_clear);
+    RUN_TEST(test_session_tag_set_rejects_oversize_and_empty);
+    RUN_TEST(test_pre_v2_record_reads_tag_as_empty);
+    RUN_TEST(test_manifest_clear_session_tag_matches_subset);
+    RUN_TEST(test_manifest_clear_session_tag_missing_id_is_noop);
     return UNITY_END();
 }

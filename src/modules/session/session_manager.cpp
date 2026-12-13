@@ -14,6 +14,7 @@
 #include "modules/session/scope_table.h"
 #include "modules/session/sd_scope_io.h"
 #include "modules/session/session_recorder.h"
+#include "modules/storage/capture_registry.h"
 #include "utils/log.h"
 #endif
 
@@ -100,11 +101,24 @@ SessionManager::SessionManager()
         scope::ScopeTable::instance().load(scope::sdScopeIO(), s.scope_csv);
         onSessionActivatedForStatus(s);
         SessionRecorder::instance().onSessionActivated(s);
+        CaptureRegistry::getInstance().setActiveSessionTag(s.id.value);
     });
     store_.setOnSessionEnded([]() {
         scope::ScopeTable::instance().clear();
         onSessionEndedForStatus();
         SessionRecorder::instance().onSessionEnded();
+        CaptureRegistry::getInstance().setActiveSessionTag(nullptr);
+    });
+    // slice-0257: cascade session deletion through the capture manifest. Nulls
+    // session_tag on any row previously stamped with the deleted id; capture
+    // rows survive, their session reference does not.
+    store_.setOnSessionDeleted([](const SessionId& id) {
+        const int cleared = CaptureRegistry::getInstance().clearSessionTag(id.value);
+        if (cleared < 0) {
+            LOG_W("SESSION", "clearSessionTag(%s) failed", id.value);
+        } else if (cleared > 0) {
+            LOG_I("SESSION", "clearSessionTag(%s): %d rows cleared", id.value, cleared);
+        }
     });
     // slice-0255: subscribe the recorder to the four module events it maps to
     // log.* NDJSON lines. Permanent for the device's uptime; handlers gate
