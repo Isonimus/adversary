@@ -113,6 +113,10 @@ const char* eventTypeToString(EventType type) {
         case EventType::LAN_HOST_UPDATED:      return "LAN_HOST_UPDATED";
         case EventType::BADGE_HIT:             return "BADGE_HIT";
 
+        // Session / Scope
+        case EventType::SCOPE_REJECTED:        return "SCOPE_REJECTED";
+        case EventType::SCOPE_OVERRIDE:        return "SCOPE_OVERRIDE";
+
         default:                               return "UNKNOWN_EVENT";
     }
 }

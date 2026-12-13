@@ -27,6 +27,10 @@
 #include "utils/qos_null_tx.h"
 #include "modules/storage/handshake_metadata.h"
 #include "modules/wifi/wifi_scanner.h"
+#include "modules/session/scope_table.h"
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
 #include <algorithm>
 
 #ifdef ESP32
@@ -629,6 +633,7 @@ void HandshakeScreen::startCapture() {
         skippedOpen_ = 0;
         skippedBackoff_ = 0;
         skippedPmf_ = 0;
+        skippedOutOfScope_ = 0;
         currentTargetIndex_ = -1;
         // Reset per-target memory for a fresh hunt: a new session should not inherit
         // backoffs or observed-client hints from the prior one (ADR-0161).
@@ -857,6 +862,25 @@ void HandshakeScreen::setAutoHuntState(AutoHuntState newState) {
     autoStateStart_ = millis();
 }
 
+namespace {
+
+// slice-0256: publish a SCOPE_REJECTED event for an out-of-scope autohunt
+// candidate. File-local until a second publisher lands (rule-of-three).
+void publishScopeRejected(const char* ssid, const uint8_t bssid[6],
+                          uint8_t channel, const char* reason) {
+    EventData e(EventType::SCOPE_REJECTED);
+    e.payload.scope.kind = 1;  // Bssid: the candidate's identity on air
+    std::strncpy(e.payload.scope.ssid, ssid ? ssid : "", sizeof(e.payload.scope.ssid) - 1);
+    e.payload.scope.ssid[sizeof(e.payload.scope.ssid) - 1] = '\0';
+    std::memcpy(e.payload.scope.bssid, bssid, 6);
+    e.payload.scope.channel = channel;
+    std::strncpy(e.payload.scope.reason, reason, sizeof(e.payload.scope.reason) - 1);
+    e.payload.scope.reason[sizeof(e.payload.scope.reason) - 1] = '\0';
+    EventBus::getInstance().publish(e);
+}
+
+}  // namespace
+
 bool HandshakeScreen::selectNextTarget() {
 #ifdef ESP32
     // Get scan results
@@ -874,8 +898,11 @@ bool HandshakeScreen::selectNextTarget() {
     skippedOpen_ = 0;
     skippedBackoff_ = 0;
     skippedPmf_ = 0;
+    skippedOutOfScope_ = 0;
 
     const uint32_t now = millis();
+    auto& scopeTable = scope::ScopeTable::instance();
+    const bool scopeGateActive = scopeTable.size() > 0;
     const bool intentIsDeauthOnly = (autoStrategy_ == utils::CaptureIntent::Deauth);
 
     // Find best valid target under the ADR-0161 scoring policy. Backoff is a hard gate
@@ -898,6 +925,22 @@ bool HandshakeScreen::selectNextTarget() {
         }
         const char* ssidCstr = reinterpret_cast<const char*>(rec->ssid);
         uint8_t* bssid = rec->bssid;
+
+        // slice-0256 scope pre-gate. Only when the operator loaded a scope CSV
+        // (non-empty table); empty scope preserves the pre-slice behaviour
+        // (every candidate allowed, no events). BSSID match first, SSID
+        // match as a fallback so an AP listed only by its name still matches.
+        if (scopeGateActive) {
+            const bool inScope =
+                scopeTable.in_scope(scope::Target::bssid(bssid[0], bssid[1], bssid[2],
+                                                         bssid[3], bssid[4], bssid[5])) ||
+                scopeTable.in_scope(scope::Target::ssid(ssidCstr));
+            if (!inScope) {
+                skippedOutOfScope_++;
+                publishScopeRejected(ssidCstr, bssid, rec->primary, "autohunt_out_of_scope");
+                continue;
+            }
+        }
 
         if (CaptureRegistry::getInstance().hasHandshake(ssidCstr)) {
             skippedCaptured_++;

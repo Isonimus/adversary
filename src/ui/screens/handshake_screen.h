@@ -312,6 +312,7 @@ private:
     uint32_t skippedOpen_ = 0;       // open auth (nothing to crack)
     uint32_t skippedBackoff_ = 0;    // under per-target backoff
     uint32_t skippedPmf_ = 0;        // PMF-required + Deauth intent + degrade off
+    uint32_t skippedOutOfScope_ = 0; // scope pre-gate rejected (slice-0256)
     int currentTargetIndex_ = -1;
     
     // Per-target memory table (ADR-0161). Replaces the pre-0161 attempted-BSSID ring

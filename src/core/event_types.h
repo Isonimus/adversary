@@ -129,6 +129,12 @@ enum class EventType : uint16_t {
     // =========================================================================
     BADGE_HIT = 450,            // SURVEILLANCE / ROGUE_AP / future badge fired
 
+    // =========================================================================
+    // Session / Scope (460-469) — ADR-0246 decision 4
+    // =========================================================================
+    SCOPE_REJECTED = 460,       // Autohunt or attack pre-gate denied an out-of-scope target
+    SCOPE_OVERRIDE = 461,       // Operator confirmed an attack on a scope-denied target
+
     // Sentinel for array sizing
     _EVENT_COUNT = 500
 };

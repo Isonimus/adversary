@@ -469,6 +469,75 @@ void test_bus_event_after_end_writes_nothing() {
     rec.detachFromBus(EventBus::getInstance());
 }
 
+void test_bus_scope_rejected_appends_log_scope_rejected() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::SCOPE_REJECTED);
+    e.payload.scope.kind = 1;
+    std::snprintf(e.payload.scope.ssid, 33, "OutOfScopeAP");
+    uint8_t b[6] = {0xde, 0xad, 0xbe, 0xef, 0x00, 0x01};
+    std::memcpy(e.payload.scope.bssid, b, 6);
+    e.payload.scope.channel = 11;
+    std::snprintf(e.payload.scope.reason, 32, "autohunt_out_of_scope");
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.scope.rejected"));
+    const AppendRecord* r = firstOfType(io.lines, "log.scope.rejected");
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("bssid", d["payload"]["kind"]);
+    TEST_ASSERT_EQUAL_STRING("OutOfScopeAP", d["payload"]["ssid"]);
+    TEST_ASSERT_EQUAL_STRING("de:ad:be:ef:00:01", d["payload"]["bssid"]);
+    TEST_ASSERT_EQUAL(11, d["payload"]["channel"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("autohunt_out_of_scope", d["payload"]["reason"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_scope_override_appends_log_scope_override() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::SCOPE_OVERRIDE);
+    e.payload.scope.kind = 0;
+    std::snprintf(e.payload.scope.ssid, 33, "OperatorForced");
+    std::memset(e.payload.scope.bssid, 0, 6);
+    e.payload.scope.channel = 0;
+    std::snprintf(e.payload.scope.reason, 32, "operator_confirmed");
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.scope.override"));
+    const AppendRecord* r = firstOfType(io.lines, "log.scope.override");
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("ssid", d["payload"]["kind"]);
+    TEST_ASSERT_EQUAL_STRING("OperatorForced", d["payload"]["ssid"]);
+    TEST_ASSERT_EQUAL_STRING("operator_confirmed", d["payload"]["reason"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_scope_event_inactive_session_writes_nothing() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    // No session activated.
+
+    EventData e(EventType::SCOPE_REJECTED);
+    e.payload.scope.kind = 1;
+    std::memset(e.payload.scope.bssid, 0, 6);
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(0u, io.lines.size());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
 void test_bus_detach_stops_handler_firing() {
     FakeSessionEventIO io;
     SessionRecorder rec(io);
@@ -502,6 +571,9 @@ int main(int, char**) {
     RUN_TEST(test_bus_attack_state_changed_appends_integer_payload);
     RUN_TEST(test_bus_event_when_inactive_writes_nothing);
     RUN_TEST(test_bus_event_after_end_writes_nothing);
+    RUN_TEST(test_bus_scope_rejected_appends_log_scope_rejected);
+    RUN_TEST(test_bus_scope_override_appends_log_scope_override);
+    RUN_TEST(test_bus_scope_event_inactive_session_writes_nothing);
     RUN_TEST(test_bus_detach_stops_handler_firing);
     return UNITY_END();
 }

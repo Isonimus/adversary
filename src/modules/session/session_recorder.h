@@ -91,6 +91,8 @@ private:
     EventBus::HandlerId handler_handshake_;
     EventBus::HandlerId handler_credential_;
     EventBus::HandlerId handler_attack_state_;
+    EventBus::HandlerId handler_scope_rejected_;
+    EventBus::HandlerId handler_scope_override_;
 
     void emitStart_(const CurrentSession& s);
     void emitResumed_(const CurrentSession& s);
@@ -100,6 +102,7 @@ private:
     void logHandshakeCaptured_(const EventData& e);
     void logCredentialCaptured_(const EventData& e);
     void logAttackStateChanged_(const EventData& e);
+    void logScopeDecision_(const char* type, const EventData& e);
 };
 
 }  // namespace session

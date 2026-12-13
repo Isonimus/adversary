@@ -26,6 +26,17 @@ constexpr const char* EVENT_SCAN_COMPLETED = "log.scan.completed";
 constexpr const char* EVENT_HANDSHAKE_CAPTURED = "log.handshake.captured";
 constexpr const char* EVENT_CREDENTIAL_CAPTURED = "log.credential.captured";
 constexpr const char* EVENT_ATTACK_STATE_CHANGED = "log.attack.state_changed";
+constexpr const char* EVENT_SCOPE_REJECTED = "log.scope.rejected";
+constexpr const char* EVENT_SCOPE_OVERRIDE = "log.scope.override";
+
+const char* scopeKindName(uint8_t kind) {
+    switch (kind) {
+        case 0: return "ssid";
+        case 1: return "bssid";
+        case 2: return "channel";
+        default: return "unknown";
+    }
+}
 
 void formatMac(const uint8_t mac[6], char out[18]) {
     std::snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x",
@@ -61,7 +72,9 @@ SessionRecorder::SessionRecorder(SessionEventIO& io)
     , handler_scan_(EventBus::INVALID_HANDLER_ID)
     , handler_handshake_(EventBus::INVALID_HANDLER_ID)
     , handler_credential_(EventBus::INVALID_HANDLER_ID)
-    , handler_attack_state_(EventBus::INVALID_HANDLER_ID) {}
+    , handler_attack_state_(EventBus::INVALID_HANDLER_ID)
+    , handler_scope_rejected_(EventBus::INVALID_HANDLER_ID)
+    , handler_scope_override_(EventBus::INVALID_HANDLER_ID) {}
 
 void SessionRecorder::onSessionActivated(const CurrentSession& s) {
     writer_.emplace(io_, s.id);
@@ -114,10 +127,16 @@ bool SessionRecorder::attachToBus(EventBus& bus) {
         [this](const EventData& e) { logCredentialCaptured_(e); });
     handler_attack_state_ = bus.subscribe(EventType::ATTACK_STATE_CHANGED,
         [this](const EventData& e) { logAttackStateChanged_(e); });
+    handler_scope_rejected_ = bus.subscribe(EventType::SCOPE_REJECTED,
+        [this](const EventData& e) { logScopeDecision_(EVENT_SCOPE_REJECTED, e); });
+    handler_scope_override_ = bus.subscribe(EventType::SCOPE_OVERRIDE,
+        [this](const EventData& e) { logScopeDecision_(EVENT_SCOPE_OVERRIDE, e); });
     const bool ok = handler_scan_ != EventBus::INVALID_HANDLER_ID
                  && handler_handshake_ != EventBus::INVALID_HANDLER_ID
                  && handler_credential_ != EventBus::INVALID_HANDLER_ID
-                 && handler_attack_state_ != EventBus::INVALID_HANDLER_ID;
+                 && handler_attack_state_ != EventBus::INVALID_HANDLER_ID
+                 && handler_scope_rejected_ != EventBus::INVALID_HANDLER_ID
+                 && handler_scope_override_ != EventBus::INVALID_HANDLER_ID;
     if (!ok) detachFromBus(bus);
     return ok;
 }
@@ -138,6 +157,14 @@ void SessionRecorder::detachFromBus(EventBus& bus) {
     if (handler_attack_state_ != EventBus::INVALID_HANDLER_ID) {
         bus.unsubscribe(handler_attack_state_);
         handler_attack_state_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_scope_rejected_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_scope_rejected_);
+        handler_scope_rejected_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_scope_override_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_scope_override_);
+        handler_scope_override_ = EventBus::INVALID_HANDLER_ID;
     }
 }
 
@@ -189,6 +216,21 @@ void SessionRecorder::logAttackStateChanged_(const EventData& e) {
     doc["packet_count"] = e.payload.attack.packetCount;
     if (!writer_->appendEvent(EVENT_ATTACK_STATE_CHANGED, doc.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_ATTACK_STATE_CHANGED);
+    }
+}
+
+void SessionRecorder::logScopeDecision_(const char* type, const EventData& e) {
+    if (!writer_.has_value()) return;
+    char bssid[18];
+    formatMac(e.payload.scope.bssid, bssid);
+    ArduinoJson::JsonDocument doc;
+    doc["kind"] = scopeKindName(e.payload.scope.kind);
+    doc["ssid"] = e.payload.scope.ssid;
+    doc["bssid"] = bssid;
+    doc["channel"] = e.payload.scope.channel;
+    doc["reason"] = e.payload.scope.reason;
+    if (!writer_->appendEvent(type, doc.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(type);
     }
 }
 
