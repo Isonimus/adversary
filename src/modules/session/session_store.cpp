@@ -106,6 +106,8 @@ SessionStore::SessionStore(SessionIO& io)
     , hasCurrent_(false)
     , current_{}
     , onDeleted_(nullptr)
+    , onActivated_(nullptr)
+    , onEnded_(nullptr)
     , idGenerator_(defaultIdGenerator)
     , hmacGenerator_(defaultHmacGenerator)
     , nowFn_(defaultNow) {}
@@ -202,6 +204,7 @@ bool SessionStore::createSession(const char* name,
     current_ = s;
     hasCurrent_ = true;
     if (out_id) *out_id = s.id;
+    if (onActivated_) onActivated_(current_);
     return true;
 }
 
@@ -214,6 +217,7 @@ bool SessionStore::resumeSession(const SessionId& id) {
     if (!io_.writeMeta(s)) return false;
     current_ = s;
     hasCurrent_ = true;
+    if (onActivated_) onActivated_(current_);
     return true;
 }
 
@@ -223,6 +227,7 @@ bool SessionStore::endSession() {
     current_.ended_at = now_();
     if (!io_.writeMeta(current_)) return false;
     hasCurrent_ = false;
+    if (onEnded_) onEnded_();
     return true;
 }
 

@@ -16,7 +16,11 @@
 #include "sessions_screen.h"
 
 #include "hal/storage/sd_manager.h"
+#include "modules/session/scope_table.h"
 #include "utils/log.h"
+#ifdef ESP32
+#include "modules/session/sd_scope_io.h"
+#endif
 
 #ifdef ESP32
 #include <Arduino.h>
@@ -65,7 +69,23 @@ SessionsScreen::SessionsScreen()
 
 SessionsScreen::~SessionsScreen() {}
 
-void SessionsScreen::init() {}
+void SessionsScreen::init() {
+    // Scope lifecycle wiring (slice-0248). SessionStore is screen-local in
+    // slice-0247, so the screen owns the scope hook-up too: on activation the
+    // scope CSV is parsed into the process-wide ScopeTable singleton, and on
+    // end the table is cleared. Follower slices (REC indicator, NDJSON writer)
+    // read ScopeTable::instance() directly without needing a handle here.
+    store_.setOnSessionActivated([](const session::CurrentSession& s) {
+#ifdef ESP32
+        scope::ScopeTable::instance().load(scope::sdScopeIO(), s.scope_csv);
+#else
+        (void)s;  // Native builds never activate a session through this path.
+#endif
+    });
+    store_.setOnSessionEnded([]() {
+        scope::ScopeTable::instance().clear();
+    });
+}
 
 void SessionsScreen::show() {
     visible_ = true;

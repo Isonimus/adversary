@@ -107,6 +107,18 @@ public:
 /// carry a `session_tag` field, so there is nothing to clear here today.
 using OnSessionDeleted = void (*)(const SessionId& id);
 
+/// Callback fired when a session becomes the active one, so subsystems that
+/// read `scope_csv` or other session fields can load their state. Added in
+/// slice-0248 so `ScopeTable` can load the scope CSV at session start without
+/// SessionStore itself knowing about the scope module. Fires on both
+/// createSession and resumeSession.
+using OnSessionActivated = void (*)(const CurrentSession& session);
+
+/// Callback fired when the active session is ended (state flips to Ended).
+/// Used by ScopeTable to clear its in-RAM table so matching returns to
+/// "empty" between engagements.
+using OnSessionEnded = void (*)();
+
 class SessionStore {
 public:
     /// Construct bound to the given backend (device SD or test stub). Not a
@@ -146,6 +158,16 @@ public:
     /// Install the capture-manifest cascade callback. The default is nullptr.
     void setOnSessionDeleted(OnSessionDeleted cb) { onDeleted_ = cb; }
 
+    /// Install the session-activated callback (slice-0248). The default is
+    /// nullptr. Fired at the end of createSession and resumeSession, after
+    /// the in-RAM CurrentSession is in place.
+    void setOnSessionActivated(OnSessionActivated cb) { onActivated_ = cb; }
+
+    /// Install the session-ended callback (slice-0248). The default is
+    /// nullptr. Fired at the end of endSession, after the state flip is
+    /// persisted.
+    void setOnSessionEnded(OnSessionEnded cb) { onEnded_ = cb; }
+
     /// Test seam: override the id generator. The default uses the device
     /// clock plus `esp_random()` (on-device) or a monotonic counter natively.
     using IdGenerator = void (*)(SessionId& out);
@@ -177,6 +199,8 @@ private:
     bool hasCurrent_;
     CurrentSession current_;
     OnSessionDeleted onDeleted_;
+    OnSessionActivated onActivated_;
+    OnSessionEnded onEnded_;
     IdGenerator idGenerator_;
     HmacGenerator hmacGenerator_;
     NowFn nowFn_;
