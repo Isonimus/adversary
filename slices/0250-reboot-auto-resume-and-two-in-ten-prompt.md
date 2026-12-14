@@ -215,3 +215,71 @@ On-device spot check (recorded in `## As built`):
 ## As built
 
 (Filled at merge.)
+
+## Amendment — 2026-12-14: As-built backfill + ledger closure
+
+The `## As built` block above shipped empty at merge (`44b9cd1`). This amendment
+records what the merged slice actually delivered, and closes the LEDGER
+"orphaned Active sessions survive reboot and tag every row `[REC]`" item that
+pointed at this slice for the fix.
+
+What shipped in `44b9cd1`:
+
+- `reconcileOrphans(store, now, outCandidate)` pure core in
+  `src/modules/session/session_manager.cpp`: walks `/adversary/sessions/*/meta.json`
+  (via `SessionStore::listSessions`), retires every Active orphan except the
+  newest to `state=Ended` with `ended_at = created_at` (the honest record is
+  that the session ended where it started), and auto-resumes the newest via
+  `installActiveFromDisk`. Returns `None` / `SingleResumed` / `MultipleOrphans`
+  / `TwoInTenBlocked` based on orphan count and the two-in-ten gate.
+- Two-in-ten gate in `resumeOrBlock`: if `resume_count >= 1` and
+  `now - last_resumed_at < TWO_IN_TEN_WINDOW_SEC`, block the auto-resume (the
+  session stays Active on disk, no REC dot lights, the Sessions screen opens
+  on the orphan-recovery prompt). First-in-ten silently resumes.
+- `MAX_RECONCILE_SCAN` cap + heap-allocated scratch: a 16-entry stack
+  `SessionSummary[]` at ~2.4 KB tripped the CardputerADV boot stack canary
+  stacked under `listSessions -> listIds -> readMeta (buf[1536] +
+  StaticJsonDocument)`; `std::make_unique` on loopTask boot heap is plentiful
+  and released on function exit.
+- `SessionManager` singleton owns the store + scope/recorder/capture-manifest
+  callbacks from boot (moved out of `SessionsScreen::init` so a rehydrated
+  session loads its scope and lights REC immediately, not on first screen
+  entry); `rehydrateOnBoot` is called once from `main.cpp:476` after SD
+  mount, before any screen.
+- `SessionsScreen::show` (`src/ui/screens/sessions_screen.cpp:83-90`) reads
+  the one-shot `rehydrationOutcome()` on first entry per boot: on
+  `MultipleOrphans` or `TwoInTenBlocked` it routes the operator to
+  `showOrphanRecovery` with the Resume / End / Discard choices.
+- `SessionRecorder::onSessionActivated` (slice-0254) branches on
+  `s.resume_count`: `== 0` emits `session.start`, `>= 1` emits
+  `session.resumed`. The boot-rehydration path takes the `installActiveFromDisk`
+  branch with `resume_count` already bumped by `resumeOrBlock`, so the NDJSON
+  journal carries a distinct `session.resumed` line without needing a separate
+  `RESUMED_AFTER_REBOOT` EventType (the one ADR-0246 decision 9 named). This
+  is intentional: the recorder reads the state field, not the transition.
+
+Definition-of-Done confirmation:
+
+- **Scenario 1 (orphan, within 10 min window → silent resume, REC immediate):**
+  reconcileOrphans returns `SingleResumed`; `installActiveFromDisk` fires
+  `onActivated` which lights `REC` via `setSessionRecording(true)` and the
+  status-bar dot subscription (slice-0247). Native-covered by
+  `test_recorder_resumed_on_installfromdisk_emits_session_resumed`
+  (`test/test_session_recorder/test_session_recorder.cpp:177`).
+- **Scenario 2 (second reboot inside window → no silent resume, operator
+  prompt):** `resumeOrBlock` returns false; `SessionsScreen::show` reads
+  `TwoInTenBlocked` and opens the recovery prompt. Covered by the
+  `test_session_manager` reconciliation suite (two-in-ten branch).
+- **Scenario 3 (multiple orphans → older retired, newer rehydrated, prompt):**
+  reconcileOrphans retires all but the newest, returns `MultipleOrphans` so
+  the prompt still opens (the operator sees what happened).
+
+Journal event coverage: the `session.resumed` NDJSON line is pinned by both
+the installActiveFromDisk path and the manual resumeSession path
+(`test_recorder_resumed_on_resumesession_emits_session_resumed`,
+line 196). The saturated `resume_count` case
+(`resume_count_saturated: true` payload field) is pinned at line 951.
+
+LEDGER cleanup: the "orphaned Active sessions survive reboot and tag every
+row `[REC]`" line (which named this slice as the closer) was deleted in the
+same commit as this amendment.
