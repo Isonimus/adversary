@@ -644,6 +644,294 @@ void test_bus_detach_stops_handler_firing() {
     TEST_ASSERT_EQUAL(before, io.lines.size());
 }
 
+// slice-0266 Tier-3 event coverage.
+
+void test_bus_sd_error_appends_log_sd_error() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::SD_ERROR);
+    e.payload.sdStatus.status = 3;  // SDStatus::ERROR
+    e.payload.sdStatus.freeBytes = 0;
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.sd.error");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(3, d["payload"]["status"].as<int>());
+    TEST_ASSERT_EQUAL(0, d["payload"]["free_bytes"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_ap_started_appends_log_ap_started() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::AP_STARTED);
+    std::snprintf(e.payload.network.ssid, 33, "coffee");
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.ap.started");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("coffee", d["payload"]["ssid"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_ap_stopped_appends_log_ap_stopped() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::AP_STOPPED);
+    std::snprintf(e.payload.network.ssid, 33, "coffee");
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.ap.stopped");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("coffee", d["payload"]["ssid"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_client_connected_appends_log_client_connected() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::CLIENT_CONNECTED);
+    std::snprintf(e.payload.network.ssid, 33, "freewifi");
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.client.connected");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("freewifi", d["payload"]["ssid"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_badge_hit_appends_log_badge_hit() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::BADGE_HIT);
+    e.payload.badgeHit.kind = 2;
+    e.payload.badgeHit.tier = 1;
+    e.payload.badgeHit.target_kind = 0;
+    uint8_t mac[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
+    std::memcpy(e.payload.badgeHit.target_mac, mac, 6);
+    std::snprintf(e.payload.badgeHit.label, 16, "OPEN_AP");
+    std::snprintf(e.payload.badgeHit.reason, 48, "unencrypted");
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.badge.hit");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(2, d["payload"]["kind"].as<int>());
+    TEST_ASSERT_EQUAL(1, d["payload"]["tier"].as<int>());
+    TEST_ASSERT_EQUAL(0, d["payload"]["target_kind"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("11:22:33:44:55:66", d["payload"]["target_mac"]);
+    TEST_ASSERT_EQUAL_STRING("OPEN_AP", d["payload"]["label"]);
+    TEST_ASSERT_EQUAL_STRING("unencrypted", d["payload"]["reason"]);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_pmkid_captured_appends_log_pmkid_captured() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::PMKID_CAPTURED);
+    std::snprintf(e.payload.handshake.ssid, 33, "TargetAP");
+    uint8_t b[6] = {0xde, 0xad, 0xbe, 0xef, 0x00, 0x01};
+    std::memcpy(e.payload.handshake.bssid, b, 6);
+    e.payload.handshake.channel = 11;
+    e.payload.handshake.type = 1;  // PMKID
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.pmkid.captured");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL_STRING("TargetAP", d["payload"]["ssid"]);
+    TEST_ASSERT_EQUAL_STRING("de:ad:be:ef:00:01", d["payload"]["bssid"]);
+    TEST_ASSERT_EQUAL(11, d["payload"]["channel"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_attack_target_selected_appends_log_attack_target_selected() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::ATTACK_TARGET_SELECTED);
+    e.payload.attackTarget.targetScreen = 42;
+    std::snprintf(e.payload.attackTarget.ssid, 33, "VictimAP");
+    uint8_t b[6] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06};
+    std::memcpy(e.payload.attackTarget.bssid, b, 6);
+    e.payload.attackTarget.channel = 6;
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.attack.target_selected");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(42, d["payload"]["target_screen"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("VictimAP", d["payload"]["ssid"]);
+    TEST_ASSERT_EQUAL_STRING("01:02:03:04:05:06", d["payload"]["bssid"]);
+    TEST_ASSERT_EQUAL(6, d["payload"]["channel"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_sniffer_started_appends_log_sniffer_started() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::SNIFFER_STARTED);
+    e.payload.packet.count = 0;
+    e.payload.packet.rate = 0;
+    e.payload.packet.type = 11;  // channel stashed here by packet_sniffer
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.sniffer.started");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(11, d["payload"]["channel"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_sniffer_stopped_appends_log_sniffer_stopped() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::SNIFFER_STOPPED);
+    e.payload.packet.count = 12345;
+    e.payload.packet.rate = 0;
+    e.payload.packet.type = 0;
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.sniffer.stopped");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(12345, d["payload"]["packet_count"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_ble_attack_started_appends_log_ble_attack_started() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::BLE_ATTACK_STARTED);
+    e.payload.attack.attackType = 2;  // provider id
+    e.payload.attack.oldState = 0;
+    e.payload.attack.newState = 1;
+    e.payload.attack.packetCount = 0;
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.ble_attack.started");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(2, d["payload"]["provider"].as<int>());
+    TEST_ASSERT_EQUAL(0, d["payload"]["packet_count"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_ble_attack_stopped_appends_log_ble_attack_stopped() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::BLE_ATTACK_STOPPED);
+    e.payload.attack.attackType = 2;
+    e.payload.attack.oldState = 1;
+    e.payload.attack.newState = 0;
+    e.payload.attack.packetCount = 7777;
+    EventBus::getInstance().publish(e);
+
+    const AppendRecord* r = firstOfType(io.lines, "log.ble_attack.stopped");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    TEST_ASSERT_EQUAL(2, d["payload"]["provider"].as<int>());
+    TEST_ASSERT_EQUAL(7777, d["payload"]["packet_count"].as<int>());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_ir_transmission_completed_appends_log_ir_transmission_completed() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+
+    EventData e(EventType::IR_TRANSMISSION_COMPLETED);
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.ir.transmission_completed"));
+    const AppendRecord* r = firstOfType(io.lines, "log.ir.transmission_completed");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    ArduinoJson::deserializeJson(d, r->bytes);
+    // Empty payload like session.end.
+    TEST_ASSERT_TRUE(d["payload"].is<ArduinoJson::JsonObject>());
+    TEST_ASSERT_EQUAL(0u, d["payload"].as<ArduinoJson::JsonObject>().size());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_bus_eapol_captured_is_not_subscribed() {
+    // slice-0266: EAPOL_CAPTURED fires per-frame on M1 arrival and would
+    // flood the journal; HANDSHAKE_CAPTURED already covers the terminal event.
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+    const size_t before = io.lines.size();
+
+    EventData e(EventType::EAPOL_CAPTURED);
+    std::memset(&e.payload.handshake, 0, sizeof(e.payload.handshake));
+    EventBus::getInstance().publish(e);
+
+    TEST_ASSERT_EQUAL(before, io.lines.size());
+    rec.detachFromBus(EventBus::getInstance());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_recorder_start_on_create_emits_session_start_with_payload);
@@ -668,5 +956,18 @@ int main(int, char**) {
     RUN_TEST(test_bus_rfid_audit_completed_appends_log_rfid_audit_completed);
     RUN_TEST(test_bus_rfid_event_inactive_session_writes_nothing);
     RUN_TEST(test_bus_detach_stops_handler_firing);
+    RUN_TEST(test_bus_sd_error_appends_log_sd_error);
+    RUN_TEST(test_bus_ap_started_appends_log_ap_started);
+    RUN_TEST(test_bus_ap_stopped_appends_log_ap_stopped);
+    RUN_TEST(test_bus_client_connected_appends_log_client_connected);
+    RUN_TEST(test_bus_badge_hit_appends_log_badge_hit);
+    RUN_TEST(test_bus_pmkid_captured_appends_log_pmkid_captured);
+    RUN_TEST(test_bus_attack_target_selected_appends_log_attack_target_selected);
+    RUN_TEST(test_bus_sniffer_started_appends_log_sniffer_started);
+    RUN_TEST(test_bus_sniffer_stopped_appends_log_sniffer_stopped);
+    RUN_TEST(test_bus_ble_attack_started_appends_log_ble_attack_started);
+    RUN_TEST(test_bus_ble_attack_stopped_appends_log_ble_attack_stopped);
+    RUN_TEST(test_bus_ir_transmission_completed_appends_log_ir_transmission_completed);
+    RUN_TEST(test_bus_eapol_captured_is_not_subscribed);
     return UNITY_END();
 }

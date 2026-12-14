@@ -99,6 +99,21 @@ private:
     EventBus::HandlerId handler_scope_override_;
     EventBus::HandlerId handler_rfid_key_found_;
     EventBus::HandlerId handler_rfid_audit_completed_;
+    // slice-0266: Tier-3 operator-visible lifecycle coverage. EAPOL_CAPTURED is
+    // deliberately left unsubscribed: it fires per-frame on M1 arrival and
+    // HANDSHAKE_CAPTURED already covers the terminal event.
+    EventBus::HandlerId handler_sd_error_;
+    EventBus::HandlerId handler_ap_started_;
+    EventBus::HandlerId handler_ap_stopped_;
+    EventBus::HandlerId handler_client_connected_;
+    EventBus::HandlerId handler_badge_hit_;
+    EventBus::HandlerId handler_pmkid_;
+    EventBus::HandlerId handler_attack_target_;
+    EventBus::HandlerId handler_sniffer_started_;
+    EventBus::HandlerId handler_sniffer_stopped_;
+    EventBus::HandlerId handler_ble_attack_started_;
+    EventBus::HandlerId handler_ble_attack_stopped_;
+    EventBus::HandlerId handler_ir_tx_completed_;
 
     // slice-0264: pooled payload JsonDocument. AJ7 is heap-backed; a per-log
     // local JsonDocument churns alloc/free on every event and fragments the
@@ -118,6 +133,18 @@ private:
     void logScopeDecision_(const char* type, const EventData& e);
     void logRfidKeyFound_(const EventData& e);
     void logRfidAuditCompleted_(const EventData& e);
+
+    // slice-0266 handlers.
+    void logSdError_(const EventData& e);
+    void logApLifecycle_(const char* event, const EventData& e);
+    void logClientConnected_(const EventData& e);
+    void logBadgeHit_(const EventData& e);
+    void logPmkidCaptured_(const EventData& e);
+    void logAttackTargetSelected_(const EventData& e);
+    void logSnifferStarted_(const EventData& e);
+    void logSnifferStopped_(const EventData& e);
+    void logBleAttackLifecycle_(const char* event, const EventData& e);
+    void logIrTransmissionCompleted_(const EventData& e);
 };
 
 }  // namespace session

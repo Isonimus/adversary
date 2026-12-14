@@ -30,6 +30,19 @@ constexpr const char* EVENT_SCOPE_REJECTED = "log.scope.rejected";
 constexpr const char* EVENT_SCOPE_OVERRIDE = "log.scope.override";
 constexpr const char* EVENT_RFID_KEY_FOUND = "log.rfid.key_found";
 constexpr const char* EVENT_RFID_AUDIT_COMPLETED = "log.rfid.audit_completed";
+// slice-0266: Tier-3 operator-visible lifecycle events.
+constexpr const char* EVENT_SD_ERROR = "log.sd.error";
+constexpr const char* EVENT_AP_STARTED = "log.ap.started";
+constexpr const char* EVENT_AP_STOPPED = "log.ap.stopped";
+constexpr const char* EVENT_CLIENT_CONNECTED = "log.client.connected";
+constexpr const char* EVENT_BADGE_HIT = "log.badge.hit";
+constexpr const char* EVENT_PMKID_CAPTURED = "log.pmkid.captured";
+constexpr const char* EVENT_ATTACK_TARGET_SELECTED = "log.attack.target_selected";
+constexpr const char* EVENT_SNIFFER_STARTED = "log.sniffer.started";
+constexpr const char* EVENT_SNIFFER_STOPPED = "log.sniffer.stopped";
+constexpr const char* EVENT_BLE_ATTACK_STARTED = "log.ble_attack.started";
+constexpr const char* EVENT_BLE_ATTACK_STOPPED = "log.ble_attack.stopped";
+constexpr const char* EVENT_IR_TX_COMPLETED = "log.ir.transmission_completed";
 
 const char* scopeKindName(uint8_t kind) {
     switch (kind) {
@@ -109,6 +122,18 @@ SessionRecorder::SessionRecorder(SessionEventIO& io)
     , handler_scope_override_(EventBus::INVALID_HANDLER_ID)
     , handler_rfid_key_found_(EventBus::INVALID_HANDLER_ID)
     , handler_rfid_audit_completed_(EventBus::INVALID_HANDLER_ID)
+    , handler_sd_error_(EventBus::INVALID_HANDLER_ID)
+    , handler_ap_started_(EventBus::INVALID_HANDLER_ID)
+    , handler_ap_stopped_(EventBus::INVALID_HANDLER_ID)
+    , handler_client_connected_(EventBus::INVALID_HANDLER_ID)
+    , handler_badge_hit_(EventBus::INVALID_HANDLER_ID)
+    , handler_pmkid_(EventBus::INVALID_HANDLER_ID)
+    , handler_attack_target_(EventBus::INVALID_HANDLER_ID)
+    , handler_sniffer_started_(EventBus::INVALID_HANDLER_ID)
+    , handler_sniffer_stopped_(EventBus::INVALID_HANDLER_ID)
+    , handler_ble_attack_started_(EventBus::INVALID_HANDLER_ID)
+    , handler_ble_attack_stopped_(EventBus::INVALID_HANDLER_ID)
+    , handler_ir_tx_completed_(EventBus::INVALID_HANDLER_ID)
     , payload_doc_() {}
 
 void SessionRecorder::onSessionActivated(const CurrentSession& s) {
@@ -170,13 +195,49 @@ bool SessionRecorder::attachToBus(EventBus& bus) {
         [this](const EventData& e) { logRfidKeyFound_(e); });
     handler_rfid_audit_completed_ = bus.subscribe(EventType::RFID_AUDIT_COMPLETED,
         [this](const EventData& e) { logRfidAuditCompleted_(e); });
+    handler_sd_error_ = bus.subscribe(EventType::SD_ERROR,
+        [this](const EventData& e) { logSdError_(e); });
+    handler_ap_started_ = bus.subscribe(EventType::AP_STARTED,
+        [this](const EventData& e) { logApLifecycle_(EVENT_AP_STARTED, e); });
+    handler_ap_stopped_ = bus.subscribe(EventType::AP_STOPPED,
+        [this](const EventData& e) { logApLifecycle_(EVENT_AP_STOPPED, e); });
+    handler_client_connected_ = bus.subscribe(EventType::CLIENT_CONNECTED,
+        [this](const EventData& e) { logClientConnected_(e); });
+    handler_badge_hit_ = bus.subscribe(EventType::BADGE_HIT,
+        [this](const EventData& e) { logBadgeHit_(e); });
+    handler_pmkid_ = bus.subscribe(EventType::PMKID_CAPTURED,
+        [this](const EventData& e) { logPmkidCaptured_(e); });
+    handler_attack_target_ = bus.subscribe(EventType::ATTACK_TARGET_SELECTED,
+        [this](const EventData& e) { logAttackTargetSelected_(e); });
+    handler_sniffer_started_ = bus.subscribe(EventType::SNIFFER_STARTED,
+        [this](const EventData& e) { logSnifferStarted_(e); });
+    handler_sniffer_stopped_ = bus.subscribe(EventType::SNIFFER_STOPPED,
+        [this](const EventData& e) { logSnifferStopped_(e); });
+    handler_ble_attack_started_ = bus.subscribe(EventType::BLE_ATTACK_STARTED,
+        [this](const EventData& e) { logBleAttackLifecycle_(EVENT_BLE_ATTACK_STARTED, e); });
+    handler_ble_attack_stopped_ = bus.subscribe(EventType::BLE_ATTACK_STOPPED,
+        [this](const EventData& e) { logBleAttackLifecycle_(EVENT_BLE_ATTACK_STOPPED, e); });
+    handler_ir_tx_completed_ = bus.subscribe(EventType::IR_TRANSMISSION_COMPLETED,
+        [this](const EventData& e) { logIrTransmissionCompleted_(e); });
     const bool ok = handler_handshake_ != EventBus::INVALID_HANDLER_ID
                  && handler_credential_ != EventBus::INVALID_HANDLER_ID
                  && handler_attack_state_ != EventBus::INVALID_HANDLER_ID
                  && handler_scope_rejected_ != EventBus::INVALID_HANDLER_ID
                  && handler_scope_override_ != EventBus::INVALID_HANDLER_ID
                  && handler_rfid_key_found_ != EventBus::INVALID_HANDLER_ID
-                 && handler_rfid_audit_completed_ != EventBus::INVALID_HANDLER_ID;
+                 && handler_rfid_audit_completed_ != EventBus::INVALID_HANDLER_ID
+                 && handler_sd_error_ != EventBus::INVALID_HANDLER_ID
+                 && handler_ap_started_ != EventBus::INVALID_HANDLER_ID
+                 && handler_ap_stopped_ != EventBus::INVALID_HANDLER_ID
+                 && handler_client_connected_ != EventBus::INVALID_HANDLER_ID
+                 && handler_badge_hit_ != EventBus::INVALID_HANDLER_ID
+                 && handler_pmkid_ != EventBus::INVALID_HANDLER_ID
+                 && handler_attack_target_ != EventBus::INVALID_HANDLER_ID
+                 && handler_sniffer_started_ != EventBus::INVALID_HANDLER_ID
+                 && handler_sniffer_stopped_ != EventBus::INVALID_HANDLER_ID
+                 && handler_ble_attack_started_ != EventBus::INVALID_HANDLER_ID
+                 && handler_ble_attack_stopped_ != EventBus::INVALID_HANDLER_ID
+                 && handler_ir_tx_completed_ != EventBus::INVALID_HANDLER_ID;
     if (!ok) detachFromBus(bus);
     return ok;
 }
@@ -209,6 +270,54 @@ void SessionRecorder::detachFromBus(EventBus& bus) {
     if (handler_rfid_audit_completed_ != EventBus::INVALID_HANDLER_ID) {
         bus.unsubscribe(handler_rfid_audit_completed_);
         handler_rfid_audit_completed_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_sd_error_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_sd_error_);
+        handler_sd_error_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_ap_started_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_ap_started_);
+        handler_ap_started_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_ap_stopped_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_ap_stopped_);
+        handler_ap_stopped_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_client_connected_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_client_connected_);
+        handler_client_connected_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_badge_hit_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_badge_hit_);
+        handler_badge_hit_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_pmkid_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_pmkid_);
+        handler_pmkid_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_attack_target_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_attack_target_);
+        handler_attack_target_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_sniffer_started_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_sniffer_started_);
+        handler_sniffer_started_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_sniffer_stopped_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_sniffer_stopped_);
+        handler_sniffer_stopped_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_ble_attack_started_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_ble_attack_started_);
+        handler_ble_attack_started_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_ble_attack_stopped_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_ble_attack_stopped_);
+        handler_ble_attack_stopped_ = EventBus::INVALID_HANDLER_ID;
+    }
+    if (handler_ir_tx_completed_ != EventBus::INVALID_HANDLER_ID) {
+        bus.unsubscribe(handler_ir_tx_completed_);
+        handler_ir_tx_completed_ = EventBus::INVALID_HANDLER_ID;
     }
 }
 
@@ -299,6 +408,122 @@ void SessionRecorder::logRfidAuditCompleted_(const EventData& e) {
     if (!writer_->appendEvent(EVENT_RFID_AUDIT_COMPLETED,
                               payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_RFID_AUDIT_COMPLETED);
+    }
+}
+
+void SessionRecorder::logSdError_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    payload_doc_.clear();
+    payload_doc_["status"] = e.payload.sdStatus.status;
+    payload_doc_["free_bytes"] = e.payload.sdStatus.freeBytes;
+    if (!writer_->appendEvent(EVENT_SD_ERROR,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_SD_ERROR);
+    }
+}
+
+void SessionRecorder::logApLifecycle_(const char* event, const EventData& e) {
+    if (!writer_.has_value()) return;
+    payload_doc_.clear();
+    payload_doc_["ssid"] = e.payload.network.ssid;
+    if (!writer_->appendEvent(event, payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(event);
+    }
+}
+
+void SessionRecorder::logClientConnected_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    // karma_ap and evil_twin emit with ssid in payload.network.ssid; the
+    // ClientEventData union member is reserved for future dhcp-join paths.
+    payload_doc_.clear();
+    payload_doc_["ssid"] = e.payload.network.ssid;
+    if (!writer_->appendEvent(EVENT_CLIENT_CONNECTED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_CLIENT_CONNECTED);
+    }
+}
+
+void SessionRecorder::logBadgeHit_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    char targetMac[18];
+    formatMac(e.payload.badgeHit.target_mac, targetMac);
+    payload_doc_.clear();
+    payload_doc_["kind"] = e.payload.badgeHit.kind;
+    payload_doc_["tier"] = e.payload.badgeHit.tier;
+    payload_doc_["target_kind"] = e.payload.badgeHit.target_kind;
+    payload_doc_["target_mac"] = targetMac;
+    payload_doc_["label"] = e.payload.badgeHit.label;
+    payload_doc_["reason"] = e.payload.badgeHit.reason;
+    if (!writer_->appendEvent(EVENT_BADGE_HIT,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_BADGE_HIT);
+    }
+}
+
+void SessionRecorder::logPmkidCaptured_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    char bssid[18];
+    formatMac(e.payload.handshake.bssid, bssid);
+    payload_doc_.clear();
+    payload_doc_["ssid"] = e.payload.handshake.ssid;
+    payload_doc_["bssid"] = bssid;
+    payload_doc_["channel"] = e.payload.handshake.channel;
+    if (!writer_->appendEvent(EVENT_PMKID_CAPTURED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_PMKID_CAPTURED);
+    }
+}
+
+void SessionRecorder::logAttackTargetSelected_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    char bssid[18];
+    formatMac(e.payload.attackTarget.bssid, bssid);
+    payload_doc_.clear();
+    payload_doc_["target_screen"] = e.payload.attackTarget.targetScreen;
+    payload_doc_["ssid"] = e.payload.attackTarget.ssid;
+    payload_doc_["bssid"] = bssid;
+    payload_doc_["channel"] = e.payload.attackTarget.channel;
+    if (!writer_->appendEvent(EVENT_ATTACK_TARGET_SELECTED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_ATTACK_TARGET_SELECTED);
+    }
+}
+
+void SessionRecorder::logSnifferStarted_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    payload_doc_.clear();
+    // packet_sniffer stashes the target channel in payload.packet.type at start.
+    payload_doc_["channel"] = e.payload.packet.type;
+    if (!writer_->appendEvent(EVENT_SNIFFER_STARTED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_SNIFFER_STARTED);
+    }
+}
+
+void SessionRecorder::logSnifferStopped_(const EventData& e) {
+    if (!writer_.has_value()) return;
+    payload_doc_.clear();
+    payload_doc_["packet_count"] = e.payload.packet.count;
+    if (!writer_->appendEvent(EVENT_SNIFFER_STOPPED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(EVENT_SNIFFER_STOPPED);
+    }
+}
+
+void SessionRecorder::logBleAttackLifecycle_(const char* event, const EventData& e) {
+    if (!writer_.has_value()) return;
+    payload_doc_.clear();
+    payload_doc_["provider"] = e.payload.attack.attackType;
+    payload_doc_["packet_count"] = e.payload.attack.packetCount;
+    if (!writer_->appendEvent(event, payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
+        logAppendFailure(event);
+    }
+}
+
+void SessionRecorder::logIrTransmissionCompleted_(const EventData&) {
+    if (!writer_.has_value()) return;
+    if (!writer_->appendEvent(EVENT_IR_TX_COMPLETED)) {
+        logAppendFailure(EVENT_IR_TX_COMPLETED);
     }
 }
 
