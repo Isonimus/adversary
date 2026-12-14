@@ -161,6 +161,23 @@ inline void handshakeRecordClearSessionTag(HandshakeRecord& rec) {
     rec.flags2 = static_cast<uint8_t>(rec.flags2 & ~RF2_HAS_SESSION_TAG);
 }
 
+/// Slice-0267 item 5: predicate that treats a torn post-CRC write as "no tag".
+/// The CRC span stops before session_tag, so a crash between the seal and the
+/// post-CRC tag write yields a valid-CRC record whose RF2_HAS_SESSION_TAG bit
+/// is set but whose tag bytes are NUL-only, truncated, or non-ASCII. Every
+/// consumer of session_tag (list filters, clearSessionTag) must use this
+/// predicate instead of a bare flag check so a ghost reference cannot match.
+inline bool handshakeRecordHasValidSessionTag(const HandshakeRecord& rec) {
+    if ((rec.flags2 & RF2_HAS_SESSION_TAG) == 0) return false;
+    if (rec.session_tag[sizeof(rec.session_tag) - 1] != '\0') return false;
+    if (rec.session_tag[0] == '\0') return false;
+    for (size_t i = 0; i < sizeof(rec.session_tag) && rec.session_tag[i]; ++i) {
+        const unsigned char c = static_cast<unsigned char>(rec.session_tag[i]);
+        if (c < 0x20 || c > 0x7E) return false;
+    }
+    return true;
+}
+
 inline bool handshakeRecordValid(const HandshakeRecord& rec) {
     if (rec.recVersion == 0 || rec.recVersion > RECORD_VERSION) return false;
     if (rec.state != static_cast<uint8_t>(RecordState::ACTIVE) &&

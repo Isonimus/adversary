@@ -418,6 +418,32 @@ void test_cap_day_roll_resets_soft_and_hard_latches() {
     TEST_ASSERT_EQUAL_UINT(1u, static_cast<unsigned>(countEventsOfType(io.lines, "log.capped")));
 }
 
+// --- slice-0267 Tier-4 defensive hardening ---
+
+void test_recordday_failure_latches_writer_dead() {
+    // Item 3: a recordDay failure marks the writer dead for the rest of the
+    // session. The first append returns false (bubbling the recordDay error);
+    // the second returns false immediately without touching the backend so
+    // bytes_today_ cannot advance against a stale counter.
+    FakeSessionEventIO io;
+    io.record_day_fails = true;
+
+    SessionEventWriter writer(io, makeId("sid"));
+    writer.setNowForTest(fakeNow);
+    g_fake_now = TS_2026_12_13_1200;
+
+    TEST_ASSERT_FALSE(writer.appendEvent("ev.a"));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(io.lines.size()));
+
+    // Clear the fault flag: a surviving writer would now succeed. But a dead
+    // writer is terminal: it stays dead even after the backend recovers.
+    io.record_day_fails = false;
+    TEST_ASSERT_FALSE(writer.appendEvent("ev.b"));
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(io.lines.size()));
+    // And no extra recordDay attempt was made against the recovered backend.
+    TEST_ASSERT_EQUAL_UINT(0u, static_cast<unsigned>(io.recorded_days.size()));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_appendEvent_writes_envelope_with_ts_type_clock_source_payload);
@@ -438,5 +464,6 @@ int main() {
     RUN_TEST(test_cap_hard_once_latched_further_appends_are_silent_true);
     RUN_TEST(test_cap_hard_state_recovered_from_file_size_across_construction);
     RUN_TEST(test_cap_day_roll_resets_soft_and_hard_latches);
+    RUN_TEST(test_recordday_failure_latches_writer_dead);
     return UNITY_END();
 }

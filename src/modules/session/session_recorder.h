@@ -85,6 +85,16 @@ private:
     std::optional<SessionEventWriter> writer_;
     NowFn nowFn_;
 
+    // slice-0267: tri-state attach tracking. `NotAttempted` is the default and
+    // the state tests exercise directly (recorder-as-pure-lifecycle, no bus);
+    // `Attached` latches after a full-success subscribe fold; `Poisoned` is set
+    // only when attachToBus is called and some subscribe failed. Poisoned
+    // refuses to emplace a writer, so a half-attached recorder cannot produce a
+    // selective blind spot (lifecycle logged, module events dropped). Tests
+    // that drive lifecycle directly stay in NotAttempted and keep working.
+    enum class AttachState : uint8_t { NotAttempted, Attached, Poisoned };
+    AttachState attach_state_ = AttachState::NotAttempted;
+
     // Handler ids returned by EventBus::subscribe, kept so detachToBus can
     // unsubscribe them individually. INVALID_HANDLER_ID marks a slot that
     // was never subscribed (recorder not attached yet, or a specific

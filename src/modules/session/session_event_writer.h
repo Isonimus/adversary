@@ -98,6 +98,11 @@ private:
     size_t bytes_today_;
     bool soft_cap_logged_today_;
     bool hard_cap_logged_today_;
+    // slice-0267 item 3: latched-dead state. Set when `recordDay` fails mid-
+    // session; `appendEvent` short-circuits to false thereafter so the writer
+    // does not retry against a stale `bytes_today_`. Terminal for the session:
+    // operator restarts the session to recover.
+    bool writer_dead_;
 
     // slice-0264: pooled envelope JsonDocument. AJ7's variant pool is
     // heap-backed; a per-append JsonDocument churns alloc/free every event and

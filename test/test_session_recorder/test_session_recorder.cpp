@@ -914,6 +914,129 @@ void test_bus_ir_transmission_completed_appends_log_ir_transmission_completed() 
     rec.detachFromBus(EventBus::getInstance());
 }
 
+// --- slice-0267 Tier-4 defensive hardening ---
+
+void test_end_before_overwrite_on_double_activate() {
+    // Item 2: if a second onSessionActivated fires without an intervening
+    // onSessionEnded (unreachable today, defensive), the recorder emits
+    // session.end against the old writer before emplacing the new one, so the
+    // old session's audit trail is not orphaned.
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+
+    auto a = makeSession("SESS_A", "a", "sc", false, clock::ClockSource::NTP_PRIOR, 0, 0);
+    rec.onSessionActivated(a);
+    auto b = makeSession("SESS_B", "b", "sc", false, clock::ClockSource::NTP_PRIOR, 0, 0);
+    rec.onSessionActivated(b);
+
+    // SESS_A got its start + synthetic end; SESS_B got its start.
+    size_t a_start = 0, a_end = 0, b_start = 0;
+    for (const auto& r : io.lines) {
+        ArduinoJson::JsonDocument d;
+        if (ArduinoJson::deserializeJson(d, r.bytes)) continue;
+        const char* t = d["type"];
+        if (!t) continue;
+        if (r.id == "SESS_A" && std::strcmp(t, "session.start") == 0) ++a_start;
+        if (r.id == "SESS_A" && std::strcmp(t, "session.end") == 0) ++a_end;
+        if (r.id == "SESS_B" && std::strcmp(t, "session.start") == 0) ++b_start;
+    }
+    TEST_ASSERT_EQUAL(1u, a_start);
+    TEST_ASSERT_EQUAL(1u, a_end);
+    TEST_ASSERT_EQUAL(1u, b_start);
+    TEST_ASSERT_TRUE(rec.isActive());
+}
+
+void test_resume_count_saturated_field_present_at_max() {
+    // Item 8: a session resumed MAX_RESUME_COUNT times carries a sidecar
+    // boolean so audit replay can tell 255 from "much more than 255".
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+
+    auto s = makeSession("S1", "n", "sc", false, clock::ClockSource::NTP_PRIOR,
+                         MAX_RESUME_COUNT, 1700000400);
+    rec.onSessionActivated(s);
+
+    const AppendRecord* r = firstOfType(io.lines, "session.resumed");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    TEST_ASSERT_FALSE(ArduinoJson::deserializeJson(d, r->bytes));
+    TEST_ASSERT_TRUE(d["payload"]["resume_count_saturated"].is<bool>());
+    TEST_ASSERT_TRUE(d["payload"]["resume_count_saturated"].as<bool>());
+    TEST_ASSERT_EQUAL(MAX_RESUME_COUNT, d["payload"]["resume_count"].as<int>());
+}
+
+void test_resume_count_saturated_field_absent_below_max() {
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+
+    auto s = makeSession("S1", "n", "sc", false, clock::ClockSource::NTP_PRIOR,
+                         MAX_RESUME_COUNT - 1, 1700000400);
+    rec.onSessionActivated(s);
+
+    const AppendRecord* r = firstOfType(io.lines, "session.resumed");
+    TEST_ASSERT_NOT_NULL(r);
+    ArduinoJson::JsonDocument d;
+    TEST_ASSERT_FALSE(ArduinoJson::deserializeJson(d, r->bytes));
+    // Field is absent, not false, so grep for the key finds only saturated rows.
+    TEST_ASSERT_FALSE(d["payload"]["resume_count_saturated"].is<bool>());
+}
+
+void test_rfid_is_key_b_true_only_for_nonzero() {
+    // Item 7: the serializer now reads `!= 0` instead of `static_cast<bool>`.
+    // Behaviour matches for the current {0, 1} publisher contract; this test
+    // pins both legs so a future refactor cannot regress silently.
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    rec.attachToBus(EventBus::getInstance());
+    activateFreshSession(rec);
+    const size_t before = io.lines.size();
+
+    EventData e1(EventType::RFID_KEY_FOUND);
+    std::memset(&e1.payload.rfidKeyFound, 0, sizeof(e1.payload.rfidKeyFound));
+    e1.payload.rfidKeyFound.sector = 1;
+    e1.payload.rfidKeyFound.is_key_b = 1;
+    EventBus::getInstance().publish(e1);
+
+    EventData e0(EventType::RFID_KEY_FOUND);
+    std::memset(&e0.payload.rfidKeyFound, 0, sizeof(e0.payload.rfidKeyFound));
+    e0.payload.rfidKeyFound.sector = 2;
+    e0.payload.rfidKeyFound.is_key_b = 0;
+    EventBus::getInstance().publish(e0);
+
+    bool saw_true = false;
+    bool saw_false = false;
+    for (size_t i = before; i < io.lines.size(); ++i) {
+        ArduinoJson::JsonDocument d;
+        if (ArduinoJson::deserializeJson(d, io.lines[i].bytes)) continue;
+        const char* t = d["type"];
+        if (!t || std::strcmp(t, "log.rfid.key_found") != 0) continue;
+        if (d["payload"]["is_key_b"].as<bool>()) saw_true = true;
+        else saw_false = true;
+    }
+    TEST_ASSERT_TRUE(saw_true);
+    TEST_ASSERT_TRUE(saw_false);
+    rec.detachFromBus(EventBus::getInstance());
+}
+
+void test_detach_from_attached_returns_to_not_attempted() {
+    // Item 1 defence: detach from Attached leaves the recorder usable (back to
+    // the default NotAttempted state). A subsequent lifecycle-only test driver
+    // still activates normally.
+    FakeSessionEventIO io;
+    SessionRecorder rec(io);
+    rec.setNowForTest(fakeNow);
+    TEST_ASSERT_TRUE(rec.attachToBus(EventBus::getInstance()));
+    rec.detachFromBus(EventBus::getInstance());
+    // Lifecycle-only: direct onSessionActivated call must still emplace.
+    activateFreshSession(rec);
+    TEST_ASSERT_TRUE(rec.isActive());
+    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "session.start"));
+}
+
 void test_bus_eapol_captured_is_not_subscribed() {
     // slice-0266: EAPOL_CAPTURED fires per-frame on M1 arrival and would
     // flood the journal; HANDSHAKE_CAPTURED already covers the terminal event.
@@ -969,5 +1092,10 @@ int main(int, char**) {
     RUN_TEST(test_bus_ble_attack_stopped_appends_log_ble_attack_stopped);
     RUN_TEST(test_bus_ir_transmission_completed_appends_log_ir_transmission_completed);
     RUN_TEST(test_bus_eapol_captured_is_not_subscribed);
+    RUN_TEST(test_end_before_overwrite_on_double_activate);
+    RUN_TEST(test_resume_count_saturated_field_present_at_max);
+    RUN_TEST(test_resume_count_saturated_field_absent_below_max);
+    RUN_TEST(test_rfid_is_key_b_true_only_for_nonzero);
+    RUN_TEST(test_detach_from_attached_returns_to_not_attempted);
     return UNITY_END();
 }

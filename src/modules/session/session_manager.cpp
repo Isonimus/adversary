@@ -113,6 +113,11 @@ SessionManager::SessionManager()
     // session_tag on any row previously stamped with the deleted id; capture
     // rows survive, their session reference does not.
     store_.setOnSessionDeleted([](const SessionId& id) {
+        // slice-0267 item 6: SessionStore::deleteSession fires onEnded_ before
+        // onDeleted_, so by the time this callback runs the id is no longer the
+        // active session and no capture emitter can stamp a new slot with it.
+        // That ordering is the mutex clearSessionTag relies on today; a future
+        // off-main-task capture path must add explicit serialization.
         const int cleared = CaptureRegistry::getInstance().clearSessionTag(id.value);
         if (cleared < 0) {
             LOG_W("SESSION", "clearSessionTag(%s) failed", id.value);
@@ -124,7 +129,13 @@ SessionManager::SessionManager()
     // log.* NDJSON lines. Permanent for the device's uptime; handlers gate
     // themselves on writer_.has_value() when no session is active.
     if (!SessionRecorder::instance().attachToBus(EventBus::getInstance())) {
-        LOG_W("SESSION", "recorder failed to attach to EventBus");
+        // slice-0267 item 9: fail loud (CLAUDE.md §3). A half-attached recorder
+        // would silently drop module events while still writing lifecycle
+        // lines, which is exactly the selective blind spot the invariant
+        // forbids. The recorder's own bus_attached_ guard refuses to emplace
+        // a writer after this failure, so the device boots but every session
+        // activation is rejected by the recorder until a reboot recovers.
+        LOG_E("SESSION", "recorder failed to attach to EventBus: journal disabled");
     }
 }
 

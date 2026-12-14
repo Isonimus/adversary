@@ -137,6 +137,24 @@ SessionRecorder::SessionRecorder(SessionEventIO& io)
     , payload_doc_() {}
 
 void SessionRecorder::onSessionActivated(const CurrentSession& s) {
+    // slice-0267 item 1 + 9: refuse to emplace a writer when the bus attach
+    // failed. A half-attached recorder would silently drop every module event
+    // while still writing lifecycle lines, which is exactly the selective
+    // blind spot CLAUDE.md §3's fail-loud invariant forbids.
+    if (attach_state_ == AttachState::Poisoned) {
+#ifdef ESP32
+        LOG_E("RECORDER", "refusing to activate session %s: bus attach failed",
+              s.id.value);
+#endif
+        return;
+    }
+    // slice-0267 item 2: end-before-overwrite guard. Unreachable today
+    // (lifecycle is end-before-activate), but defensive against a future
+    // resume-without-end path that would otherwise orphan the old writer.
+    if (writer_.has_value()) {
+        emitEnd_();
+        writer_.reset();
+    }
     writer_.emplace(io_, s.id);
     if (nowFn_) writer_->setNowForTest(nowFn_);
     if (s.resume_count == 0) {
@@ -168,6 +186,12 @@ void SessionRecorder::emitResumed_(const CurrentSession& s) {
     payload_doc_.clear();
     payload_doc_["resume_count"] = s.resume_count;
     payload_doc_["last_resumed_at"] = static_cast<int64_t>(s.last_resumed_at);
+    // slice-0267 item 8: surface saturation. MAX_RESUME_COUNT is the pin point;
+    // emit the sidecar only when hit so audit replay can grep for the capped
+    // sessions without false positives at count 254 and below.
+    if (s.resume_count == MAX_RESUME_COUNT) {
+        payload_doc_["resume_count_saturated"] = true;
+    }
     if (!writer_->appendEvent(EVENT_SESSION_RESUMED,
                               payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_SESSION_RESUMED);
@@ -238,8 +262,19 @@ bool SessionRecorder::attachToBus(EventBus& bus) {
                  && handler_ble_attack_started_ != EventBus::INVALID_HANDLER_ID
                  && handler_ble_attack_stopped_ != EventBus::INVALID_HANDLER_ID
                  && handler_ir_tx_completed_ != EventBus::INVALID_HANDLER_ID;
-    if (!ok) detachFromBus(bus);
-    return ok;
+    if (!ok) {
+        detachFromBus(bus);
+        // slice-0267 item 1: partial-attach failure poisons the recorder.
+        // Subsequent onSessionActivated calls refuse to emplace a writer so
+        // the half-blind recorder cannot produce a selective blind spot. A
+        // later re-attach that succeeds returns the recorder to Attached;
+        // re-detach from Attached returns it to NotAttempted (back to the
+        // never-wired default, which still activates normally).
+        attach_state_ = AttachState::Poisoned;
+        return false;
+    }
+    attach_state_ = AttachState::Attached;
+    return true;
 }
 
 void SessionRecorder::detachFromBus(EventBus& bus) {
@@ -319,6 +354,12 @@ void SessionRecorder::detachFromBus(EventBus& bus) {
         bus.unsubscribe(handler_ir_tx_completed_);
         handler_ir_tx_completed_ = EventBus::INVALID_HANDLER_ID;
     }
+    // slice-0267 item 1: detach from Attached returns to NotAttempted (default).
+    // Detach from Poisoned stays Poisoned until a re-attach succeeds; tests
+    // can observe both transitions via the public attachToBus return value.
+    if (attach_state_ == AttachState::Attached) {
+        attach_state_ = AttachState::NotAttempted;
+    }
 }
 
 void SessionRecorder::logHandshakeCaptured_(const EventData& e) {
@@ -388,7 +429,10 @@ void SessionRecorder::logRfidKeyFound_(const EventData& e) {
     formatKey6(e.payload.rfidKeyFound.key, keyHex);
     payload_doc_.clear();
     payload_doc_["sector"] = e.payload.rfidKeyFound.sector;
-    payload_doc_["is_key_b"] = static_cast<bool>(e.payload.rfidKeyFound.is_key_b);
+    // slice-0267 item 7: defence in depth against a future non-boolean sentinel
+    // in is_key_b. static_cast<bool> would map any non-zero value to true;
+    // explicit `!= 0` documents the contract.
+    payload_doc_["is_key_b"] = (e.payload.rfidKeyFound.is_key_b != 0);
     payload_doc_["key"] = keyHex;
     payload_doc_["key_index"] = e.payload.rfidKeyFound.key_index;
     if (!writer_->appendEvent(EVENT_RFID_KEY_FOUND,

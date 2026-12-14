@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "utils/clock_source.h"
+#include "utils/log.h"
 
 namespace adversary {
 namespace session {
@@ -50,6 +51,7 @@ SessionEventWriter::SessionEventWriter(SessionEventIO& io, const SessionId& id)
       bytes_today_(0),
       soft_cap_logged_today_(false),
       hard_cap_logged_today_(false),
+      writer_dead_(false),
       envelope_doc_() {
     last_written_day_[0] = '\0';
 }
@@ -78,6 +80,11 @@ bool SessionEventWriter::emitCapEvent(const char* type, const char* day,
 bool SessionEventWriter::appendEvent(const char* type,
                                      ArduinoJson::JsonVariantConst payload) {
     if (!type || type[0] == '\0') return false;
+    // slice-0267 item 3: short-circuit on a latched-dead writer. The only path
+    // that sets this is a `recordDay` backend failure below; once dead, every
+    // subsequent append returns false immediately so `bytes_today_` cannot
+    // advance on stale state.
+    if (writer_dead_) return false;
 
     const std::time_t ts = nowFn_();
     char day[SESSION_DAY_LEN];
@@ -90,7 +97,16 @@ bool SessionEventWriter::appendEvent(const char* type,
     // session that crossed the hard cap earlier the same day stays capped.
     if (std::strcmp(day, last_written_day_) != 0) {
         if (!io_.hasRecordedDay(id_, day)) {
-            if (!io_.recordDay(id_, day)) return false;
+            if (!io_.recordDay(id_, day)) {
+                // slice-0267 item 3: latch dead. A failed day-index persist
+                // means the backend cannot record where the day started; any
+                // subsequent append would race between a stale `bytes_today_`
+                // and a half-indexed file. Terminal for the session.
+                writer_dead_ = true;
+                LOG_W("RECORDER", "writer latched dead: recordDay(%s, %s) failed",
+                      id_.value, day);
+                return false;
+            }
         }
         std::snprintf(last_written_day_, sizeof(last_written_day_), "%s", day);
         bytes_today_ = io_.dayBytes(id_, day);
@@ -144,7 +160,14 @@ bool SessionEventWriter::appendEvent(const char* type,
     // budget so the writer cannot overshoot via its own events.
     if (!soft_cap_logged_today_ && bytes_today_ >= SOFT_CAP_BYTES) {
         soft_cap_logged_today_ = true;
-        emitCapEvent(EVENT_SOFT_CAP, day, ts);
+        // slice-0267 item 4: surface the soft-cap advisory failure. The
+        // caller's event already landed, so appendEvent still returns true;
+        // but losing the soft-cap mark silently would hide the forensic hint
+        // that a day crossed the 5 MB line. LOG_W so operator serial sees it.
+        if (!emitCapEvent(EVENT_SOFT_CAP, day, ts)) {
+            LOG_W("RECORDER", "soft_cap advisory append failed for %s day %s",
+                  id_.value, day);
+        }
     }
 
     return true;

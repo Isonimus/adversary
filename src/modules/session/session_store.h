@@ -41,6 +41,11 @@ constexpr size_t SESSION_NAME_LEN = 33;        // 32 chars + NUL
 constexpr size_t SESSION_SCOPE_PATH_LEN = 64;  // SD path, char[] over String (CLAUDE.md §3.5)
 constexpr size_t SESSION_HMAC_HEX_LEN = 65;    // 32 bytes -> 64 hex + NUL
 
+// slice-0267: exposed from session_store.cpp so SessionRecorder can surface a
+// `resume_count_saturated: true` sidecar in the NDJSON log when the counter
+// has pinned. Audit replay cannot distinguish 255 from 10000 without it.
+constexpr uint8_t MAX_RESUME_COUNT = 255;
+
 enum class SessionState : uint8_t {
     Active,
     Ended,

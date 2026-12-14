@@ -23,7 +23,8 @@ namespace {
 
 constexpr uint8_t SCHEMA_VERSION = 1;
 constexpr size_t HMAC_KEY_BYTES = 32;
-constexpr uint8_t MAX_RESUME_COUNT = 255;
+// MAX_RESUME_COUNT is defined in session_store.h (slice-0267) so the recorder
+// can emit a saturation sidecar without duplicating the constant.
 // Matches the listSessions walk ceiling: one fixed stack array, no growth.
 constexpr size_t MAX_DISK_SCAN = 32;
 
