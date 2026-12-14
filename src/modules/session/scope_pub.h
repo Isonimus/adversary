@@ -15,10 +15,13 @@
 #include <cstdint>
 #include <cstring>
 
+#include <cstdio>
+
 #include "core/event_bus.h"
 #include "core/event_data.h"
 #include "core/event_types.h"
 #include "modules/session/scope_table.h"
+#include "ui/components/confirm_dialog.h"
 
 namespace adversary {
 namespace session {
@@ -103,6 +106,51 @@ inline void publishScopeOverride(const char* ssid, const uint8_t bssid[6],
                                  bool include_bssid = true) {
     detail::publishScopeDecision(EventType::SCOPE_OVERRIDE, ssid, bssid, channel,
                                  reason, include_bssid);
+}
+
+/// Reason strings for publishScopeOverride. Centralized here (slice-0268) so the
+/// audit-log vocabulary matches what SessionRecorder's classifier expects and so a
+/// fourth manual-attack screen cannot coin a fourth variant by accident.
+constexpr const char* kReasonManualDeauthStart = "manual_deauth_start";
+constexpr const char* kReasonManualEvilTwinStart = "manual_evil_twin_start";
+constexpr const char* kReasonManualHandshakeStart = "manual_handshake_start";
+
+/// Configure the shared "TARGET OUT OF SCOPE" dialog with the house copy: severity
+/// Warning, the standard question, and four detail lines (SSID, BSSID, scope
+/// summary, audit note). Callers wire their own onConfirm/onCancel + show(); the
+/// helper owns only the copy to end the drift across the three attack screens
+/// (slice-0268). `fixed_ssid=true` renders the Fixed-SSID evil twin's BSSID line.
+inline void configureScopeOverrideDialog(ui::ConfirmDialog& dialog,
+                                         const char* ssid,
+                                         const uint8_t bssid[6],
+                                         uint8_t /*channel*/,
+                                         bool fixed_ssid = false) {
+    dialog.setSeverity(ui::ConfirmDialog::Severity::Warning);
+    dialog.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
+    dialog.clearDetails();
+
+    char line[48];
+    std::snprintf(line, sizeof(line), "SSID: %s",
+                  (ssid && ssid[0]) ? ssid : "(hidden)");
+    dialog.addDetail(line);
+
+    if (fixed_ssid) {
+        std::snprintf(line, sizeof(line), "BSSID: (fixed-SSID mode, no BSSID)");
+    } else {
+        std::snprintf(line, sizeof(line),
+                      "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
+                      bssid[0], bssid[1], bssid[2],
+                      bssid[3], bssid[4], bssid[5]);
+    }
+    dialog.addDetail(line);
+
+    const size_t entries = scope::ScopeTable::instance().size();
+    std::snprintf(line, sizeof(line), "Scope: %u %s, no match",
+                  static_cast<unsigned>(entries),
+                  entries == 1 ? "entry" : "entries");
+    dialog.addDetail(line);
+
+    dialog.addDetail("Logged to session journal.");
 }
 
 }  // namespace session

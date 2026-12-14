@@ -638,21 +638,8 @@ void HandshakeScreen::requestStartCapture() {
         return;
     }
 
-    char ssidLine[48];
-    std::snprintf(ssidLine, sizeof(ssidLine), "SSID: %s",
-                  targetSsid_[0] ? targetSsid_ : "(hidden)");
-    char bssidLine[32];
-    std::snprintf(bssidLine, sizeof(bssidLine),
-                  "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
-                  targetBssid_[0], targetBssid_[1], targetBssid_[2],
-                  targetBssid_[3], targetBssid_[4], targetBssid_[5]);
-
-    scopeOverrideDialog_.setSeverity(ui::ConfirmDialog::Severity::Warning);
-    scopeOverrideDialog_.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
-    scopeOverrideDialog_.clearDetails();
-    scopeOverrideDialog_.addDetail(ssidLine);
-    scopeOverrideDialog_.addDetail(bssidLine);
-    scopeOverrideDialog_.addDetail("This will be logged.");
+    session::configureScopeOverrideDialog(scopeOverrideDialog_, targetSsid_,
+                                          targetBssid_, targetChannel_);
     // slice-0263: snapshot target fields by value (same pattern as evil_twin,
     // and defensive hardening for deauth too).
     uint8_t capturedBssid[6];
@@ -664,7 +651,7 @@ void HandshakeScreen::requestStartCapture() {
         [this, capturedBssid, capturedSsid, capturedChannel]() {
             session::publishScopeOverride(capturedSsid, capturedBssid,
                                           capturedChannel,
-                                          "manual_handshake_start");
+                                          session::kReasonManualHandshakeStart);
             startCapture();
             needsRedraw_ = true;
         });

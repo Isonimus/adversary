@@ -637,20 +637,8 @@ void DeauthScreen::handleStartRequest()
 
     // Out-of-scope: prompt. On accept, publish SCOPE_OVERRIDE then start; on cancel,
     // the attack simply does not start (screen stays in CONFIG).
-    char bssidLine[32];
-    std::snprintf(bssidLine, sizeof(bssidLine), "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
-                  targetBssid_[0], targetBssid_[1], targetBssid_[2],
-                  targetBssid_[3], targetBssid_[4], targetBssid_[5]);
-    char ssidLine[48];
-    std::snprintf(ssidLine, sizeof(ssidLine), "SSID: %s",
-                  targetSsid_[0] ? targetSsid_ : "(hidden)");
-
-    scopeOverrideDialog_.setSeverity(ui::ConfirmDialog::Severity::Warning);
-    scopeOverrideDialog_.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
-    scopeOverrideDialog_.clearDetails();
-    scopeOverrideDialog_.addDetail(ssidLine);
-    scopeOverrideDialog_.addDetail(bssidLine);
-    scopeOverrideDialog_.addDetail("This will be logged.");
+    session::configureScopeOverrideDialog(scopeOverrideDialog_, targetSsid_,
+                                          targetBssid_, targetChannel_);
     // slice-0263: snapshot target fields by value so the async confirm sees the
     // identity that triggered the prompt, not whatever the screen holds at
     // confirm-time. Mirrors the evil_twin pattern (startWithConfig).
@@ -663,7 +651,7 @@ void DeauthScreen::handleStartRequest()
         [this, capturedBssid, capturedSsid, capturedChannel]() {
             session::publishScopeOverride(capturedSsid, capturedBssid,
                                           capturedChannel,
-                                          "manual_deauth_start");
+                                          session::kReasonManualDeauthStart);
             startAttack();
             needsRedraw_ = true;
         });

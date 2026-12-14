@@ -163,25 +163,9 @@ bool EvilTwinScreen::startWithConfig() {
     const auto gate = session::evaluateScopeGate(ssid, probeBssid, probeChannel,
                                                  /*check_bssid=*/!fixedSsid);
     if (gate == session::ScopeGateResult::NeedsPrompt) {
-        char ssidLine[48];
-        std::snprintf(ssidLine, sizeof(ssidLine), "SSID: %s", ssid);
-        char bssidLine[48];
-        if (fixedSsid) {
-            std::snprintf(bssidLine, sizeof(bssidLine),
-                          "BSSID: (fixed-SSID mode, no BSSID)");
-        } else {
-            std::snprintf(bssidLine, sizeof(bssidLine),
-                          "BSSID: %02x:%02x:%02x:%02x:%02x:%02x",
-                          probeBssid[0], probeBssid[1], probeBssid[2],
-                          probeBssid[3], probeBssid[4], probeBssid[5]);
-        }
-
-        scopeOverrideDialog_.setSeverity(ui::ConfirmDialog::Severity::Warning);
-        scopeOverrideDialog_.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
-        scopeOverrideDialog_.clearDetails();
-        scopeOverrideDialog_.addDetail(ssidLine);
-        scopeOverrideDialog_.addDetail(bssidLine);
-        scopeOverrideDialog_.addDetail("This will be logged.");
+        session::configureScopeOverrideDialog(scopeOverrideDialog_, ssid,
+                                              probeBssid, probeChannel,
+                                              /*fixed_ssid=*/fixedSsid);
         // Capture the target identity so the async confirm uses the gated values.
         uint8_t capturedBssid[6];
         std::memcpy(capturedBssid, probeBssid, 6);
@@ -194,7 +178,7 @@ bool EvilTwinScreen::startWithConfig() {
              capturedIncludeBssid]() {
                 session::publishScopeOverride(capturedSsid, capturedBssid,
                                               capturedChannel,
-                                              "manual_evil_twin_start",
+                                              session::kReasonManualEvilTwinStart,
                                               capturedIncludeBssid);
                 finalizeStart();
                 needsRedraw_ = true;

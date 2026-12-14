@@ -14,6 +14,7 @@
 #include "core/event_types.h"
 #include "modules/session/scope_pub.h"
 #include "modules/session/scope_table.h"
+#include "ui/components/confirm_dialog.h"
 
 using namespace adversary;
 
@@ -183,6 +184,61 @@ void test_publish_scope_override_ssid_only_emits_kind_ssid_and_zero_bssid() {
     TEST_ASSERT_EQUAL_STRING("manual_evil_twin_start", captured[0].scope.reason);
 }
 
+// ---- slice-0268: configureScopeOverrideDialog + reason constants ----------
+
+void test_configure_override_dialog_formats_four_detail_lines() {
+    FakeScopeIO io;
+    io.lines.push_back("ssid,CoffeeNet,Allowed");
+    io.lines.push_back("bssid,aa:bb:cc:dd:ee:ff,TargetAP");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+
+    uint8_t bssid[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
+    ui::ConfirmDialog dialog;
+    session::configureScopeOverrideDialog(dialog, "TargetAp", bssid, 6);
+
+    TEST_ASSERT_EQUAL_INT(4, dialog.detailCount());
+    TEST_ASSERT_EQUAL_STRING("SSID: TargetAp", dialog.detailAt(0));
+    TEST_ASSERT_EQUAL_STRING("BSSID: aa:bb:cc:dd:ee:ff", dialog.detailAt(1));
+    TEST_ASSERT_EQUAL_STRING("Scope: 2 entries, no match", dialog.detailAt(2));
+    TEST_ASSERT_EQUAL_STRING("Logged to session journal.", dialog.detailAt(3));
+    TEST_ASSERT_FALSE(dialog.showsUndoWarning());  // severity Warning, not Destructive
+}
+
+void test_configure_override_dialog_hidden_ssid_label() {
+    uint8_t bssid[6] = {1, 2, 3, 4, 5, 6};
+    ui::ConfirmDialog dialog;
+    session::configureScopeOverrideDialog(dialog, "", bssid, 1);
+    TEST_ASSERT_EQUAL_STRING("SSID: (hidden)", dialog.detailAt(0));
+}
+
+void test_configure_override_dialog_fixed_ssid_bssid_line() {
+    uint8_t ignored[6] = {0, 0, 0, 0, 0, 0};
+    ui::ConfirmDialog dialog;
+    session::configureScopeOverrideDialog(dialog, "FixedAp", ignored, 6,
+                                          /*fixed_ssid=*/true);
+    TEST_ASSERT_EQUAL_STRING("BSSID: (fixed-SSID mode, no BSSID)",
+                             dialog.detailAt(1));
+}
+
+void test_configure_override_dialog_singular_entry() {
+    FakeScopeIO io;
+    io.lines.push_back("ssid,Only,Allowed");
+    TEST_ASSERT_TRUE(scope::ScopeTable::instance().load(io, "/x"));
+    uint8_t bssid[6] = {1, 2, 3, 4, 5, 6};
+    ui::ConfirmDialog dialog;
+    session::configureScopeOverrideDialog(dialog, "Mismatch", bssid, 1);
+    TEST_ASSERT_EQUAL_STRING("Scope: 1 entry, no match", dialog.detailAt(2));
+}
+
+void test_reason_constants_match_audit_log_vocabulary() {
+    TEST_ASSERT_EQUAL_STRING("manual_deauth_start",
+                             session::kReasonManualDeauthStart);
+    TEST_ASSERT_EQUAL_STRING("manual_evil_twin_start",
+                             session::kReasonManualEvilTwinStart);
+    TEST_ASSERT_EQUAL_STRING("manual_handshake_start",
+                             session::kReasonManualHandshakeStart);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_evaluate_gate_empty_table_allows);
@@ -194,5 +250,10 @@ int main() {
     RUN_TEST(test_evaluate_gate_check_bssid_false_ignores_bssid_match);
     RUN_TEST(test_evaluate_gate_check_bssid_false_still_matches_ssid);
     RUN_TEST(test_publish_scope_override_ssid_only_emits_kind_ssid_and_zero_bssid);
+    RUN_TEST(test_configure_override_dialog_formats_four_detail_lines);
+    RUN_TEST(test_configure_override_dialog_hidden_ssid_label);
+    RUN_TEST(test_configure_override_dialog_fixed_ssid_bssid_line);
+    RUN_TEST(test_configure_override_dialog_singular_entry);
+    RUN_TEST(test_reason_constants_match_audit_log_vocabulary);
     return UNITY_END();
 }
