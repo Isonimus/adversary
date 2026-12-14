@@ -216,3 +216,12 @@ NDJSON. No live push, no export, no write operations.
   `src/utils/storage_overview.h:62`.** The label is inert now that
   the shell is flash-only; keeping it misleads the storage-overview
   screen. Not blocking.
+
+## Amendment — 2026-12-14: implementation slice is 0271, not 0270
+
+The Follow-ups list above names "slice-0270 (implementation)". That was
+a numbering collision: this ADR itself took id 0270, and the next free
+id when the implementation slice was scaffolded was 0271. The
+implementation lives at
+`slices/0271-dashboard-sessions-view-and-events-endpoint.md`; the
+Follow-ups bullet should be read as pointing there.

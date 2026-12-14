@@ -39,6 +39,9 @@
                     <li data-view="wardriving">
                         <span>🛣️ Wardriving</span>
                     </li>
+                    <li data-view="sessions">
+                        <span>📝 Sessions</span>
+                    </li>
                     <li data-view="settings">
                         <span>⚙️ Settings</span>
                     </li>
@@ -141,6 +144,35 @@
                             </tbody>
                         </table>
                     </div>
+                </div>
+            </section>
+
+            <!-- Sessions View (ADR-0270, slice-0271) -->
+            <section id="sessions" class="view">
+                <div class="card">
+                    <h3>Engagement Sessions</h3>
+                    <p class="stat-desc">Select a session to view its audit journal.</p>
+                    <div class="table-wrap">
+                        <table class="file-list">
+                            <thead>
+                                <tr>
+                                    <th>Name</th>
+                                    <th>State</th>
+                                    <th>Started</th>
+                                </tr>
+                            </thead>
+                            <tbody id="session-list">
+                                <!-- Populated by JS -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div id="session-detail" class="card" style="display:none;">
+                    <h3 id="session-detail-title">Session</h3>
+                    <div id="session-meta" class="stat-desc"></div>
+                    <div id="session-days" style="margin:0.5rem 0;"></div>
+                    <pre id="session-events" style="max-height:60vh;overflow:auto;background:#000;color:#8f8;padding:0.5rem;font-size:0.8rem;white-space:pre-wrap;word-break:break-all;"></pre>
+                    <div id="session-events-status" class="stat-desc"></div>
                 </div>
             </section>
 

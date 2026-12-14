@@ -120,6 +120,92 @@ class Dashboard {
         if (viewId === 'handshakes') this.loadHandshakes();
         if (viewId === 'captures') this.loadCaptures();
         if (viewId === 'wardriving') this.loadWardriving();
+        if (viewId === 'sessions') this.loadSessions();
+    }
+
+    /* --- Sessions (ADR-0270, slice-0271) --- */
+
+    async loadSessions() {
+        const list = document.getElementById('session-list');
+        list.innerHTML = '<tr><td colspan="3">Loading...</td></tr>';
+        const data = await this.fetchData('/sessions');
+        if (!Array.isArray(data) || data.length === 0) {
+            list.innerHTML = '<tr><td colspan="3">No sessions on SD.</td></tr>';
+            return;
+        }
+        list.innerHTML = data.map((s) => `
+            <tr data-sid="${escapeHtml(s.id)}" style="cursor:pointer;">
+              <td>${escapeHtml(s.name || s.id)}</td>
+              <td>${escapeHtml(s.state)}</td>
+              <td>${new Date((s.created_at || 0) * 1000).toISOString().replace('T',' ').slice(0,19)}</td>
+            </tr>`).join('');
+        list.querySelectorAll('tr[data-sid]').forEach((row) => {
+            row.addEventListener('click', () => this.openSession(row.dataset.sid));
+        });
+    }
+
+    async openSession(id) {
+        if (this._eventPoll) { clearTimeout(this._eventPoll); this._eventPoll = null; }
+        const panel = document.getElementById('session-detail');
+        panel.style.display = 'block';
+        document.getElementById('session-detail-title').textContent = id;
+        document.getElementById('session-events').textContent = '';
+        document.getElementById('session-events-status').textContent = '';
+
+        const [meta, days] = await Promise.all([
+            fetch(`${this.apiBase}/sessions/${encodeURIComponent(id)}/meta`).then((r) => r.ok ? r.json() : null),
+            fetch(`${this.apiBase}/sessions/${encodeURIComponent(id)}/days`).then((r) => r.ok ? r.json() : [])
+        ]);
+        const metaEl = document.getElementById('session-meta');
+        if (meta) {
+            metaEl.innerHTML = `
+              <div><b>Scope CSV:</b> ${escapeHtml(meta.scope_csv || '(none)')}</div>
+              <div><b>Redact on export:</b> ${meta.redact_on_export ? 'yes' : 'no'}</div>
+              <div><b>Resumes:</b> ${meta.resume_count || 0}</div>`;
+        } else {
+            metaEl.textContent = '(meta not available)';
+        }
+        const daysEl = document.getElementById('session-days');
+        if (!Array.isArray(days) || days.length === 0) {
+            daysEl.textContent = 'No event days recorded.';
+            return;
+        }
+        daysEl.innerHTML = 'Day: ' + days.map((d) => `
+            <button type="button" data-day="${escapeHtml(d.day)}" class="day-btn">${escapeHtml(d.day)} (${d.bytes}B)</button>`).join(' ');
+        daysEl.querySelectorAll('.day-btn').forEach((b) => {
+            b.addEventListener('click', () => this.streamDay(id, b.dataset.day));
+        });
+    }
+
+    async streamDay(id, day) {
+        if (this._eventPoll) { clearTimeout(this._eventPoll); this._eventPoll = null; }
+        const pre = document.getElementById('session-events');
+        const status = document.getElementById('session-events-status');
+        pre.textContent = '';
+        let offset = 0;
+        const poll = async () => {
+            const url = `${this.apiBase}/sessions/${encodeURIComponent(id)}/events?day=${encodeURIComponent(day)}&offset=${offset}&limit=65536`;
+            const res = await fetch(url);
+            if (res.status === 204) {
+                status.textContent = `End of ${day}. ${offset} bytes read.`;
+                return;
+            }
+            if (!res.ok) {
+                status.textContent = `Error ${res.status}`;
+                return;
+            }
+            const next = parseInt(res.headers.get('X-Session-Day-Next-Offset') || offset, 10);
+            const total = res.headers.get('X-Session-Day-Bytes') || '?';
+            const text = await res.text();
+            // Follow tail only if the user hasn't scrolled up.
+            const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 32;
+            pre.textContent += text;
+            if (atBottom) pre.scrollTop = pre.scrollHeight;
+            status.textContent = `${next} / ${total} bytes`;
+            offset = next;
+            this._eventPoll = setTimeout(poll, 50);
+        };
+        poll();
     }
 
     /* --- API Calls --- */
