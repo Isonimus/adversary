@@ -116,16 +116,18 @@ constexpr const char* kReasonManualEvilTwinStart = "manual_evil_twin_start";
 constexpr const char* kReasonManualHandshakeStart = "manual_handshake_start";
 
 /// Configure the shared "TARGET OUT OF SCOPE" dialog with the house copy: severity
-/// Warning, the standard question, and four detail lines (SSID, BSSID, scope
-/// summary, audit note). Callers wire their own onConfirm/onCancel + show(); the
-/// helper owns only the copy to end the drift across the three attack screens
-/// (slice-0268). `fixed_ssid=true` renders the Fixed-SSID evil twin's BSSID line.
+/// Destructive (ADR-0258 Amendment 2026-12-14: safe-default No, matching the
+/// destructive-action muscle memory ADR-0085 built), the standard question, and
+/// four detail lines (SSID, BSSID, scope summary, audit note). Callers wire their
+/// own onConfirm/onCancel + show(); the helper owns only the copy to end the drift
+/// across the three attack screens (slice-0268, slice-0269). `fixed_ssid=true`
+/// renders the Fixed-SSID evil twin's BSSID line.
 inline void configureScopeOverrideDialog(ui::ConfirmDialog& dialog,
                                          const char* ssid,
                                          const uint8_t bssid[6],
                                          uint8_t /*channel*/,
                                          bool fixed_ssid = false) {
-    dialog.setSeverity(ui::ConfirmDialog::Severity::Warning);
+    dialog.setSeverity(ui::ConfirmDialog::Severity::Destructive);
     dialog.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
     dialog.clearDetails();
 

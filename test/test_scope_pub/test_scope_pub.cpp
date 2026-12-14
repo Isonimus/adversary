@@ -201,7 +201,7 @@ void test_configure_override_dialog_formats_four_detail_lines() {
     TEST_ASSERT_EQUAL_STRING("BSSID: aa:bb:cc:dd:ee:ff", dialog.detailAt(1));
     TEST_ASSERT_EQUAL_STRING("Scope: 2 entries, no match", dialog.detailAt(2));
     TEST_ASSERT_EQUAL_STRING("Logged to session journal.", dialog.detailAt(3));
-    TEST_ASSERT_FALSE(dialog.showsUndoWarning());  // severity Warning, not Destructive
+    TEST_ASSERT_TRUE(dialog.showsUndoWarning());  // severity Destructive (slice-0269)
 }
 
 void test_configure_override_dialog_hidden_ssid_label() {

@@ -100,6 +100,18 @@ prompt wording ("Target out of scope. Override?") without binding it to a screen
   attack, confirms both decline and accept paths) remains tracked as an ADR-0246
   verification item.
 
+## Amendment — 2026-12-14: Severity flipped from Warning to Destructive
+
+The original decision set the override dialog severity to Warning on the reasoning
+that an out-of-scope prompt is not destructive to a stored object. Field thinking
+corrects that: the override's cost is not local, it is the permanent `log.scope.override`
+row and its downstream weight on engagement defensibility. ADR-0085 chose No as the
+safe-default button for Destructive precisely because operators tap through on auto-pilot.
+Warning's safe-default Yes is the wrong muscle memory here: a fast Enter should not
+sign a chain-of-custody entry. Flip the severity to Destructive; the "Logged to session
+journal." detail line already surfaces the stake at the prompt. Lands in slice-0269;
+closes the LEDGER severity-debate item.
+
 ## Amendment — 2026-12-13: Karma removed from the rollout
 
 The Karma AP screen has no target identity: it answers probe requests opportunistically
