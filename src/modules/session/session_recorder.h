@@ -23,6 +23,8 @@
 
 #include <optional>
 
+#include <ArduinoJson.h>
+
 #include "core/event_bus.h"
 #include "core/event_data.h"
 #include "modules/session/session_event_writer.h"
@@ -96,6 +98,14 @@ private:
     EventBus::HandlerId handler_rfid_audit_progress_;
     EventBus::HandlerId handler_rfid_key_found_;
     EventBus::HandlerId handler_rfid_audit_completed_;
+
+    // slice-0264: pooled payload JsonDocument. AJ7 is heap-backed; a per-log
+    // local JsonDocument churns alloc/free on every event and fragments the
+    // ~43 KB post-WiFi contiguous slab. Making it a member lets the variant
+    // pool warm to the largest payload shape (credential ~200 B) once and
+    // stay resident. Cleared at the top of each logXxx_; by-reference embed
+    // into the writer's envelope is valid for the duration of appendEvent.
+    ArduinoJson::JsonDocument payload_doc_;
 
     void emitStart_(const CurrentSession& s);
     void emitResumed_(const CurrentSession& s);

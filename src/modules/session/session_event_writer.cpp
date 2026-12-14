@@ -43,39 +43,35 @@ void formatUtcDay(std::time_t ts, char* out, size_t cap) {
                   tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday);
 }
 
-// Serialize one envelope with the given type + empty payload into `line`,
-// terminating with `\n`. Returns bytes written including the newline, or 0
-// on serialization overflow.
-size_t serializeEnvelope(const char* type, std::time_t ts,
-                         char* line, size_t cap) {
-    ArduinoJson::JsonDocument doc;
-    doc["ts"] = static_cast<uint32_t>(ts);
-    doc["type"] = type;
-    doc["clock_source"] = clock::toString(clock::sourceThisBoot());
-    doc["payload"].to<ArduinoJson::JsonObject>();
-    const size_t n = ArduinoJson::serializeJson(doc, line, cap - 1);
-    if (n == 0 || n >= cap - 1) return 0;
-    line[n] = '\n';
-    return n + 1;
-}
-
 }  // namespace
 
 SessionEventWriter::SessionEventWriter(SessionEventIO& io, const SessionId& id)
     : io_(io), id_(id), nowFn_(defaultNow),
       bytes_today_(0),
       soft_cap_logged_today_(false),
-      hard_cap_logged_today_(false) {
+      hard_cap_logged_today_(false),
+      envelope_doc_() {
     last_written_day_[0] = '\0';
 }
 
 bool SessionEventWriter::emitCapEvent(const char* type, const char* day,
                                       std::time_t ts) {
+    // slice-0264: reuse the pooled envelope doc instead of allocating one per
+    // cap crossing. Called only when payload is empty, so the member doc's
+    // shape is deterministic.
+    envelope_doc_.clear();
+    envelope_doc_["ts"] = static_cast<uint32_t>(ts);
+    envelope_doc_["type"] = type;
+    envelope_doc_["clock_source"] = clock::toString(clock::sourceThisBoot());
+    envelope_doc_["payload"].to<ArduinoJson::JsonObject>();
+
     char line[LINE_CAP];
-    const size_t n = serializeEnvelope(type, ts, line, sizeof(line));
-    if (n == 0) return false;
-    if (!io_.append(id_, day, line, n)) return false;
-    bytes_today_ += n;
+    const size_t n = ArduinoJson::serializeJson(envelope_doc_, line, sizeof(line) - 1);
+    if (n == 0 || n >= sizeof(line) - 1) return false;
+    line[n] = '\n';
+    const size_t line_len = n + 1;
+    if (!io_.append(id_, day, line, line_len)) return false;
+    bytes_today_ += line_len;
     return true;
 }
 
@@ -107,21 +103,25 @@ bool SessionEventWriter::appendEvent(const char* type,
     // caller error; false would flood the caller with per-event errors.
     if (hard_cap_logged_today_) return true;
 
-    // AJ7 house pattern: heap-backed JsonDocument, released on scope exit.
-    // Envelope stays well under 1 KB; the caller's payload is embedded by
-    // reference, not copied into the doc's own arena (which would double RAM).
-    ArduinoJson::JsonDocument doc;
-    doc["ts"] = static_cast<uint32_t>(ts);
-    doc["type"] = type;
-    doc["clock_source"] = clock::toString(clock::sourceThisBoot());
+    // slice-0264: pooled envelope doc (member, not local). The AJ7 variant
+    // pool warms to the largest-event size on the first few appends and stays
+    // resident; subsequent clears reset the arena but do not shrink the
+    // backing allocation. Payload is embedded by reference (not copied); the
+    // caller's doc must stay alive through the serializeJson call below —
+    // the recorder's log methods satisfy this by not clearing payload_doc_
+    // between the embed and this function's return.
+    envelope_doc_.clear();
+    envelope_doc_["ts"] = static_cast<uint32_t>(ts);
+    envelope_doc_["type"] = type;
+    envelope_doc_["clock_source"] = clock::toString(clock::sourceThisBoot());
     if (!payload.isNull()) {
-        doc["payload"] = payload;
+        envelope_doc_["payload"] = payload;
     } else {
-        doc["payload"].to<ArduinoJson::JsonObject>();
+        envelope_doc_["payload"].to<ArduinoJson::JsonObject>();
     }
 
     char line[LINE_CAP];
-    const size_t n = ArduinoJson::serializeJson(doc, line, sizeof(line) - 1);
+    const size_t n = ArduinoJson::serializeJson(envelope_doc_, line, sizeof(line) - 1);
     if (n == 0 || n >= sizeof(line) - 1) return false;
     line[n] = '\n';
     const size_t line_len = n + 1;

@@ -99,6 +99,13 @@ private:
     bool soft_cap_logged_today_;
     bool hard_cap_logged_today_;
 
+    // slice-0264: pooled envelope JsonDocument. AJ7's variant pool is
+    // heap-backed; a per-append JsonDocument churns alloc/free every event and
+    // fragments the ~43 KB post-WiFi contiguous slab. Making it a member lets
+    // the pool warm to the largest-event size (~300 B) once and stay resident.
+    // Cleared at the top of each append; never destroyed until the writer is.
+    ArduinoJson::JsonDocument envelope_doc_;
+
     // Write one envelope for `type` with an empty payload, straight through
     // to the backend, bypassing the cap check. Used to emit `log.soft_cap`
     // and `log.capped` without recursing into the cap logic.

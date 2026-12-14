@@ -85,7 +85,8 @@ SessionRecorder::SessionRecorder(SessionEventIO& io)
     , handler_scope_override_(EventBus::INVALID_HANDLER_ID)
     , handler_rfid_audit_progress_(EventBus::INVALID_HANDLER_ID)
     , handler_rfid_key_found_(EventBus::INVALID_HANDLER_ID)
-    , handler_rfid_audit_completed_(EventBus::INVALID_HANDLER_ID) {}
+    , handler_rfid_audit_completed_(EventBus::INVALID_HANDLER_ID)
+    , payload_doc_() {}
 
 void SessionRecorder::onSessionActivated(const CurrentSession& s) {
     writer_.emplace(io_, s.id);
@@ -104,21 +105,23 @@ void SessionRecorder::onSessionEnded() {
 }
 
 void SessionRecorder::emitStart_(const CurrentSession& s) {
-    ArduinoJson::JsonDocument doc;
-    doc["name"] = s.name;
-    doc["scope_csv"] = s.scope_csv;
-    doc["clock_source"] = clock::toString(s.clock_source_at_start);
-    doc["redact_on_export"] = s.redact_on_export;
-    if (!writer_->appendEvent(EVENT_SESSION_START, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["name"] = s.name;
+    payload_doc_["scope_csv"] = s.scope_csv;
+    payload_doc_["clock_source"] = clock::toString(s.clock_source_at_start);
+    payload_doc_["redact_on_export"] = s.redact_on_export;
+    if (!writer_->appendEvent(EVENT_SESSION_START,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_SESSION_START);
     }
 }
 
 void SessionRecorder::emitResumed_(const CurrentSession& s) {
-    ArduinoJson::JsonDocument doc;
-    doc["resume_count"] = s.resume_count;
-    doc["last_resumed_at"] = static_cast<int64_t>(s.last_resumed_at);
-    if (!writer_->appendEvent(EVENT_SESSION_RESUMED, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["resume_count"] = s.resume_count;
+    payload_doc_["last_resumed_at"] = static_cast<int64_t>(s.last_resumed_at);
+    if (!writer_->appendEvent(EVENT_SESSION_RESUMED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_SESSION_RESUMED);
     }
 }
@@ -202,10 +205,11 @@ void SessionRecorder::detachFromBus(EventBus& bus) {
 
 void SessionRecorder::logScanCompleted_(const EventData& e) {
     if (!writer_.has_value()) return;
-    ArduinoJson::JsonDocument doc;
-    doc["count"] = e.payload.scan.count;
-    doc["duration_ms"] = e.payload.scan.duration;
-    if (!writer_->appendEvent(EVENT_SCAN_COMPLETED, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["count"] = e.payload.scan.count;
+    payload_doc_["duration_ms"] = e.payload.scan.duration;
+    if (!writer_->appendEvent(EVENT_SCAN_COMPLETED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_SCAN_COMPLETED);
     }
 }
@@ -214,13 +218,14 @@ void SessionRecorder::logHandshakeCaptured_(const EventData& e) {
     if (!writer_.has_value()) return;
     char bssid[18];
     formatMac(e.payload.handshake.bssid, bssid);
-    ArduinoJson::JsonDocument doc;
-    doc["ssid"] = e.payload.handshake.ssid;
-    doc["bssid"] = bssid;
-    doc["channel"] = e.payload.handshake.channel;
-    doc["type"] = handshakeTypeName(e.payload.handshake.type);
-    doc["filename"] = e.payload.handshake.filename;
-    if (!writer_->appendEvent(EVENT_HANDSHAKE_CAPTURED, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["ssid"] = e.payload.handshake.ssid;
+    payload_doc_["bssid"] = bssid;
+    payload_doc_["channel"] = e.payload.handshake.channel;
+    payload_doc_["type"] = handshakeTypeName(e.payload.handshake.type);
+    payload_doc_["filename"] = e.payload.handshake.filename;
+    if (!writer_->appendEvent(EVENT_HANDSHAKE_CAPTURED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_HANDSHAKE_CAPTURED);
     }
 }
@@ -229,24 +234,26 @@ void SessionRecorder::logCredentialCaptured_(const EventData& e) {
     if (!writer_.has_value()) return;
     char client_mac[18];
     formatMac(e.payload.credential.clientMac, client_mac);
-    ArduinoJson::JsonDocument doc;
-    doc["ssid"] = e.payload.credential.ssid;
-    doc["username"] = e.payload.credential.username;
-    doc["password"] = e.payload.credential.password;
-    doc["client_mac"] = client_mac;
-    if (!writer_->appendEvent(EVENT_CREDENTIAL_CAPTURED, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["ssid"] = e.payload.credential.ssid;
+    payload_doc_["username"] = e.payload.credential.username;
+    payload_doc_["password"] = e.payload.credential.password;
+    payload_doc_["client_mac"] = client_mac;
+    if (!writer_->appendEvent(EVENT_CREDENTIAL_CAPTURED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_CREDENTIAL_CAPTURED);
     }
 }
 
 void SessionRecorder::logAttackStateChanged_(const EventData& e) {
     if (!writer_.has_value()) return;
-    ArduinoJson::JsonDocument doc;
-    doc["attack_type"] = e.payload.attack.attackType;
-    doc["old_state"] = e.payload.attack.oldState;
-    doc["new_state"] = e.payload.attack.newState;
-    doc["packet_count"] = e.payload.attack.packetCount;
-    if (!writer_->appendEvent(EVENT_ATTACK_STATE_CHANGED, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["attack_type"] = e.payload.attack.attackType;
+    payload_doc_["old_state"] = e.payload.attack.oldState;
+    payload_doc_["new_state"] = e.payload.attack.newState;
+    payload_doc_["packet_count"] = e.payload.attack.packetCount;
+    if (!writer_->appendEvent(EVENT_ATTACK_STATE_CHANGED,
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_ATTACK_STATE_CHANGED);
     }
 }
@@ -255,25 +262,25 @@ void SessionRecorder::logScopeDecision_(const char* type, const EventData& e) {
     if (!writer_.has_value()) return;
     char bssid[18];
     formatMac(e.payload.scope.bssid, bssid);
-    ArduinoJson::JsonDocument doc;
-    doc["kind"] = scopeKindName(e.payload.scope.kind);
-    doc["ssid"] = e.payload.scope.ssid;
-    doc["bssid"] = bssid;
-    doc["channel"] = e.payload.scope.channel;
-    doc["reason"] = e.payload.scope.reason;
-    if (!writer_->appendEvent(type, doc.as<ArduinoJson::JsonVariantConst>())) {
+    payload_doc_.clear();
+    payload_doc_["kind"] = scopeKindName(e.payload.scope.kind);
+    payload_doc_["ssid"] = e.payload.scope.ssid;
+    payload_doc_["bssid"] = bssid;
+    payload_doc_["channel"] = e.payload.scope.channel;
+    payload_doc_["reason"] = e.payload.scope.reason;
+    if (!writer_->appendEvent(type, payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(type);
     }
 }
 
 void SessionRecorder::logRfidAuditProgress_(const EventData& e) {
     if (!writer_.has_value()) return;
-    ArduinoJson::JsonDocument doc;
-    doc["sector"] = e.payload.rfidAuditProgress.sector;
-    doc["keys_found"] = e.payload.rfidAuditProgress.keys_found;
-    doc["elapsed_ms"] = e.payload.rfidAuditProgress.elapsed_ms;
+    payload_doc_.clear();
+    payload_doc_["sector"] = e.payload.rfidAuditProgress.sector;
+    payload_doc_["keys_found"] = e.payload.rfidAuditProgress.keys_found;
+    payload_doc_["elapsed_ms"] = e.payload.rfidAuditProgress.elapsed_ms;
     if (!writer_->appendEvent(EVENT_RFID_AUDIT_PROGRESS,
-                              doc.as<ArduinoJson::JsonVariantConst>())) {
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_RFID_AUDIT_PROGRESS);
     }
 }
@@ -282,27 +289,27 @@ void SessionRecorder::logRfidKeyFound_(const EventData& e) {
     if (!writer_.has_value()) return;
     char keyHex[18];
     formatKey6(e.payload.rfidKeyFound.key, keyHex);
-    ArduinoJson::JsonDocument doc;
-    doc["sector"] = e.payload.rfidKeyFound.sector;
-    doc["is_key_b"] = static_cast<bool>(e.payload.rfidKeyFound.is_key_b);
-    doc["key"] = keyHex;
-    doc["key_index"] = e.payload.rfidKeyFound.key_index;
+    payload_doc_.clear();
+    payload_doc_["sector"] = e.payload.rfidKeyFound.sector;
+    payload_doc_["is_key_b"] = static_cast<bool>(e.payload.rfidKeyFound.is_key_b);
+    payload_doc_["key"] = keyHex;
+    payload_doc_["key_index"] = e.payload.rfidKeyFound.key_index;
     if (!writer_->appendEvent(EVENT_RFID_KEY_FOUND,
-                              doc.as<ArduinoJson::JsonVariantConst>())) {
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_RFID_KEY_FOUND);
     }
 }
 
 void SessionRecorder::logRfidAuditCompleted_(const EventData& e) {
     if (!writer_.has_value()) return;
-    ArduinoJson::JsonDocument doc;
-    doc["total_keys_found"] = e.payload.rfidAuditCompleted.total_keys_found;
-    doc["sectors_fully_cracked"] = e.payload.rfidAuditCompleted.sectors_fully_cracked;
-    doc["sectors_partially_cracked"] = e.payload.rfidAuditCompleted.sectors_partially_cracked;
-    doc["sectors_uncracked"] = e.payload.rfidAuditCompleted.sectors_uncracked;
-    doc["duration_ms"] = e.payload.rfidAuditCompleted.duration_ms;
+    payload_doc_.clear();
+    payload_doc_["total_keys_found"] = e.payload.rfidAuditCompleted.total_keys_found;
+    payload_doc_["sectors_fully_cracked"] = e.payload.rfidAuditCompleted.sectors_fully_cracked;
+    payload_doc_["sectors_partially_cracked"] = e.payload.rfidAuditCompleted.sectors_partially_cracked;
+    payload_doc_["sectors_uncracked"] = e.payload.rfidAuditCompleted.sectors_uncracked;
+    payload_doc_["duration_ms"] = e.payload.rfidAuditCompleted.duration_ms;
     if (!writer_->appendEvent(EVENT_RFID_AUDIT_COMPLETED,
-                              doc.as<ArduinoJson::JsonVariantConst>())) {
+                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(EVENT_RFID_AUDIT_COMPLETED);
     }
 }
