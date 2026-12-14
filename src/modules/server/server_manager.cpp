@@ -916,17 +916,6 @@ void ServerManager::handleApiSessionDays(const char* idStr) {
     serializeJson(out, response);
     server_->sendHeader("Connection", "close");
     server_->send(200, "application/json", response);
-
-    // Probe-then-retire (ADR-0121 pattern, slice-0274): the handler walks
-    // /adversary/sessions/*/ on the LoopTask stack and the worst-case was
-    // unmeasured. Log the high-water once per boot; the number lands in
-    // slice-0274 ## As built and this block is removed.
-    static bool stackLogged = false;
-    if (!stackLogged) {
-        stackLogged = true;
-        Serial.printf("STACK,sessions_days=%u\n",
-                      static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
-    }
 #endif
 }
 

@@ -279,3 +279,64 @@ yet (rule-of-three, second instance).
 ## As built
 
 (filled in at merge)
+
+## Amendment — 2026-12-14: field-verified on cardputer
+
+Shipped as commit `99175c1`. All twelve polish items landed in one
+bundle across dashboard JS/CSS/HTML, BusyOverlay, sessions screen,
+events handler, and progress bar.
+
+Dashboard JS:
+- `formatBytes` (binary units), `formatSessionDay` (locale date with
+  `(no RTC)` for `19700101`), `todaySessionDay` helpers.
+- Day buttons render scaled bytes and legible dates; `.is-active` /
+  `.is-live` CSS classes drive the viewing-vs-live indication.
+- `streamDay` paints `Loading...` until the first chunk arrives.
+- Session rows carry `role="button"`, `tabindex="0"`, and a `keydown`
+  handler so Enter/Space mirror click.
+- Empty-state voice aligned to "No X yet" across sessions,
+  handshakes, captures and wardriving. Handshakes and captures now
+  render explicit empty rows instead of a silent blank table.
+
+Dashboard CSS/HTML:
+- Events `<pre>` swaps `#000`/`#8f8` for `var(--bg-color)` /
+  `var(--accent-green)` + `var(--border-color)`.
+- `.day-btn` styles added with `.is-active` (accent-dark fill) and
+  `.is-live` (green asterisk suffix) modifiers.
+
+BusyOverlay (`src/ui/components/busy_overlay.h`):
+- `resetIndeterminate()` extracted as its own method; `show()` calls
+  it. Callers that want a title refresh without restarting the
+  animation have a stable seam.
+
+Sessions screen (`src/ui/screens/sessions_screen.cpp`):
+- `Phase::Deleting` gets its own case in `setFooterForPhase()` with
+  explicit empty hints; `onConfirm` arms it before the sync delete
+  runs.
+
+Events handler (`src/modules/server/server_manager.cpp`):
+- Defensive overshoot clamp after pass 1:
+  `(emitEnd - readPos) > limit + kMaxEventLineBytes` clamps to
+  `readPos + limit + kMaxEventLineBytes`.
+- `handleApiSessionDays` stack high-water: **656 words (2624 bytes
+  free)** on first dashboard load, cardputer 2026-12-14. LoopTask
+  default stack is 8 KiB; max used ≈ 5472 bytes, comfortable. Probe
+  retired in this same commit per ADR-0121 pattern.
+
+Progress bar (`src/ui/components/progress_bar.h`):
+- `INDETERMINATE_STEPS` doc comment corrected: cadence is
+  caller-driven (one tick per unit of work the host loop completes),
+  not the stale "40 ms/tick" claim.
+
+Measurements: native 1723/1723 PASS. Cardputer build SUCCESS (45.82 s)
++ upload SUCCESS (38.03 s). Field-observed on cardputer 2026-12-14:
+day buttons read `(no RTC)` / `1.5 MiB` / etc.; events pane follows
+theme colors; keyboard activation works on focused rows; delete
+footer shows no stray hints; stack probe printed once as
+`STACK,sessions_days=656` on first dashboard load.
+
+Test coverage gap documented: no native harness exists for
+`handleApiSessionEvents` (depends on ESP32 `WebServer`); the overshoot
+clamp is covered by construction (pass 1 only breaks at `\n`) and by
+the slice-0273 oversize-line regressions in `test_session_events_pager`
+(13/13 PASS), plus field-verify. A standalone harness is deferred.
