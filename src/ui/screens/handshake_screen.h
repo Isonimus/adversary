@@ -316,6 +316,16 @@ private:
     uint32_t skippedBackoff_ = 0;    // under per-target backoff
     uint32_t skippedPmf_ = 0;        // PMF-required + Deauth intent + degrade off
     uint32_t skippedOutOfScope_ = 0; // scope pre-gate rejected (slice-0256)
+
+    // slice-0265: per-hunt dedup of SCOPE_REJECTED emissions so an autohunt
+    // against 50 out-of-scope APs across 30 scans doesn't produce ~1500 duplicate
+    // NDJSON lines. Fixed 64-entry BSSID set (384 B) reset at Auto Hunt start.
+    // Overflow (rare: >64 distinct rejected BSSIDs in one hunt) falls back to
+    // the pre-slice flood; publishing a one-shot overflow marker is left as a
+    // follow-up (LEDGER) if the overflow ever actually bites.
+    static constexpr size_t REJECTED_BSSID_CAP = 64;
+    uint8_t rejectedBssids_[REJECTED_BSSID_CAP][6] = {};
+    size_t rejectedCount_ = 0;
     int currentTargetIndex_ = -1;
     
     // Per-target memory table (ADR-0161). Replaces the pre-0161 attempted-BSSID ring

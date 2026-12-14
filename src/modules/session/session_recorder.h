@@ -89,13 +89,14 @@ private:
     // unsubscribe them individually. INVALID_HANDLER_ID marks a slot that
     // was never subscribed (recorder not attached yet, or a specific
     // subscription failed).
-    EventBus::HandlerId handler_scan_;
+    // slice-0265: dropped handler_scan_ (log.scan.completed was pure carousel
+    // noise, no BSSIDs) and handler_rfid_audit_progress_ (16 lines per audit of
+    // chatter; audit_completed + key_found carry everything a report needs).
     EventBus::HandlerId handler_handshake_;
     EventBus::HandlerId handler_credential_;
     EventBus::HandlerId handler_attack_state_;
     EventBus::HandlerId handler_scope_rejected_;
     EventBus::HandlerId handler_scope_override_;
-    EventBus::HandlerId handler_rfid_audit_progress_;
     EventBus::HandlerId handler_rfid_key_found_;
     EventBus::HandlerId handler_rfid_audit_completed_;
 
@@ -111,12 +112,10 @@ private:
     void emitResumed_(const CurrentSession& s);
     void emitEnd_();
 
-    void logScanCompleted_(const EventData& e);
     void logHandshakeCaptured_(const EventData& e);
     void logCredentialCaptured_(const EventData& e);
     void logAttackStateChanged_(const EventData& e);
     void logScopeDecision_(const char* type, const EventData& e);
-    void logRfidAuditProgress_(const EventData& e);
     void logRfidKeyFound_(const EventData& e);
     void logRfidAuditCompleted_(const EventData& e);
 };

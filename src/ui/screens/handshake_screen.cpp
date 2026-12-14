@@ -689,6 +689,9 @@ void HandshakeScreen::startCapture() {
         skippedBackoff_ = 0;
         skippedPmf_ = 0;
         skippedOutOfScope_ = 0;
+        // slice-0265: fresh hunt → empty dedup set (prior-hunt BSSIDs are not
+        // "already reported" for this one).
+        rejectedCount_ = 0;
         currentTargetIndex_ = -1;
         // Reset per-target memory for a fresh hunt: a new session should not inherit
         // backoffs or observed-client hints from the prior one (ADR-0161).
@@ -973,7 +976,27 @@ bool HandshakeScreen::selectNextTarget() {
                 scopeTable.in_scope(scope::Target::ssid(ssidCstr));
             if (!inScope) {
                 skippedOutOfScope_++;
-                session::publishScopeRejected(ssidCstr, bssid, rec->primary, "autohunt_out_of_scope");
+                // slice-0265: dedup SCOPE_REJECTED per hunt so a long autohunt
+                // against 50 out-of-scope APs across many scans emits at most
+                // one line per distinct BSSID.
+                bool alreadySeen = false;
+                for (size_t ri = 0; ri < rejectedCount_; ++ri) {
+                    if (std::memcmp(rejectedBssids_[ri], bssid, 6) == 0) {
+                        alreadySeen = true;
+                        break;
+                    }
+                }
+                if (!alreadySeen) {
+                    if (rejectedCount_ < REJECTED_BSSID_CAP) {
+                        std::memcpy(rejectedBssids_[rejectedCount_], bssid, 6);
+                        rejectedCount_++;
+                    }
+                    // When the cap is hit, further rejections fall through to
+                    // publish (no dedup for them); the alternative of
+                    // silencing would hide genuinely-new BSSIDs.
+                    session::publishScopeRejected(ssidCstr, bssid, rec->primary,
+                                                  "autohunt_out_of_scope");
+                }
                 continue;
             }
         }

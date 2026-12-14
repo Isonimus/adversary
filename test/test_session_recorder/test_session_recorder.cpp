@@ -301,7 +301,9 @@ void activateFreshSession(SessionRecorder& rec, const char* id = "BUS1") {
 
 }  // namespace
 
-void test_bus_scan_completed_appends_log_scan_completed() {
+// slice-0265: scan.completed subscription dropped; event stays on the bus for
+// live UI consumers, but the recorder no longer tails it.
+void test_bus_scan_completed_is_not_subscribed_after_slice_0265() {
     FakeSessionEventIO io;
     SessionRecorder rec(io);
     rec.setNowForTest(fakeNow);
@@ -314,13 +316,8 @@ void test_bus_scan_completed_appends_log_scan_completed() {
     e.payload.scan.duration = 1234;
     EventBus::getInstance().publish(e);
 
-    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.scan.completed"));
-    TEST_ASSERT_EQUAL(before + 1u, io.lines.size());
-    const AppendRecord* r = firstOfType(io.lines, "log.scan.completed");
-    ArduinoJson::JsonDocument d;
-    ArduinoJson::deserializeJson(d, r->bytes);
-    TEST_ASSERT_EQUAL(17, d["payload"]["count"].as<int>());
-    TEST_ASSERT_EQUAL(1234, d["payload"]["duration_ms"].as<int>());
+    TEST_ASSERT_EQUAL(0u, countEventsOfType(io.lines, "log.scan.completed"));
+    TEST_ASSERT_EQUAL(before, io.lines.size());
     rec.detachFromBus(EventBus::getInstance());
 }
 
@@ -411,7 +408,8 @@ void test_bus_credential_captured_appends_full_payload_raw() {
     rec.detachFromBus(EventBus::getInstance());
 }
 
-void test_bus_attack_state_changed_appends_integer_payload() {
+// slice-0265: attack_type and state fields are now string-decoded at write time.
+void test_bus_attack_state_changed_appends_decoded_string_payload() {
     FakeSessionEventIO io;
     SessionRecorder rec(io);
     rec.setNowForTest(fakeNow);
@@ -419,9 +417,9 @@ void test_bus_attack_state_changed_appends_integer_payload() {
     activateFreshSession(rec);
 
     EventData e(EventType::ATTACK_STATE_CHANGED);
-    e.payload.attack.attackType = 3;
-    e.payload.attack.oldState = 1;
-    e.payload.attack.newState = 2;
+    e.payload.attack.attackType = 3;   // HANDSHAKE
+    e.payload.attack.oldState = 1;      // RUNNING
+    e.payload.attack.newState = 2;      // PAUSED
     e.payload.attack.packetCount = 4096;
     EventBus::getInstance().publish(e);
 
@@ -429,9 +427,9 @@ void test_bus_attack_state_changed_appends_integer_payload() {
     TEST_ASSERT_NOT_NULL(r);
     ArduinoJson::JsonDocument d;
     ArduinoJson::deserializeJson(d, r->bytes);
-    TEST_ASSERT_EQUAL(3, d["payload"]["attack_type"].as<int>());
-    TEST_ASSERT_EQUAL(1, d["payload"]["old_state"].as<int>());
-    TEST_ASSERT_EQUAL(2, d["payload"]["new_state"].as<int>());
+    TEST_ASSERT_EQUAL_STRING("handshake", d["payload"]["attack_type"]);
+    TEST_ASSERT_EQUAL_STRING("running", d["payload"]["old_state"]);
+    TEST_ASSERT_EQUAL_STRING("paused", d["payload"]["new_state"]);
     TEST_ASSERT_EQUAL(4096, d["payload"]["packet_count"].as<int>());
     rec.detachFromBus(EventBus::getInstance());
 }
@@ -566,12 +564,15 @@ void test_bus_rfid_key_found_appends_log_rfid_key_found() {
     rec.detachFromBus(EventBus::getInstance());
 }
 
-void test_bus_rfid_audit_progress_appends_log_rfid_audit_progress() {
+// slice-0265: rfid.audit_progress subscription dropped; audit_completed +
+// key_found carry everything an engagement report needs.
+void test_bus_rfid_audit_progress_is_not_subscribed_after_slice_0265() {
     FakeSessionEventIO io;
     SessionRecorder rec(io);
     rec.setNowForTest(fakeNow);
     rec.attachToBus(EventBus::getInstance());
     activateFreshSession(rec);
+    const size_t before = io.lines.size();
 
     EventData e(EventType::RFID_AUDIT_PROGRESS);
     e.payload.rfidAuditProgress.sector = 7;
@@ -579,13 +580,8 @@ void test_bus_rfid_audit_progress_appends_log_rfid_audit_progress() {
     e.payload.rfidAuditProgress.elapsed_ms = 4321;
     EventBus::getInstance().publish(e);
 
-    TEST_ASSERT_EQUAL(1u, countEventsOfType(io.lines, "log.rfid.audit_progress"));
-    const AppendRecord* r = firstOfType(io.lines, "log.rfid.audit_progress");
-    ArduinoJson::JsonDocument d;
-    ArduinoJson::deserializeJson(d, r->bytes);
-    TEST_ASSERT_EQUAL(7, d["payload"]["sector"].as<int>());
-    TEST_ASSERT_EQUAL(11, d["payload"]["keys_found"].as<int>());
-    TEST_ASSERT_EQUAL(4321, d["payload"]["elapsed_ms"].as<int>());
+    TEST_ASSERT_EQUAL(0u, countEventsOfType(io.lines, "log.rfid.audit_progress"));
+    TEST_ASSERT_EQUAL(before, io.lines.size());
     rec.detachFromBus(EventBus::getInstance());
 }
 
@@ -657,18 +653,18 @@ int main(int, char**) {
     RUN_TEST(test_recorder_create_after_end_writes_to_new_session_dir);
     RUN_TEST(test_recorder_no_writer_no_append_after_end);
     RUN_TEST(test_recorder_payload_shapes_match_documented_schemas);
-    RUN_TEST(test_bus_scan_completed_appends_log_scan_completed);
+    RUN_TEST(test_bus_scan_completed_is_not_subscribed_after_slice_0265);
     RUN_TEST(test_bus_handshake_captured_appends_handshake_line_with_bssid_hex);
     RUN_TEST(test_bus_handshake_type_decodes_4way_pmkid_eapol);
     RUN_TEST(test_bus_credential_captured_appends_full_payload_raw);
-    RUN_TEST(test_bus_attack_state_changed_appends_integer_payload);
+    RUN_TEST(test_bus_attack_state_changed_appends_decoded_string_payload);
     RUN_TEST(test_bus_event_when_inactive_writes_nothing);
     RUN_TEST(test_bus_event_after_end_writes_nothing);
     RUN_TEST(test_bus_scope_rejected_appends_log_scope_rejected);
     RUN_TEST(test_bus_scope_override_appends_log_scope_override);
     RUN_TEST(test_bus_scope_event_inactive_session_writes_nothing);
     RUN_TEST(test_bus_rfid_key_found_appends_log_rfid_key_found);
-    RUN_TEST(test_bus_rfid_audit_progress_appends_log_rfid_audit_progress);
+    RUN_TEST(test_bus_rfid_audit_progress_is_not_subscribed_after_slice_0265);
     RUN_TEST(test_bus_rfid_audit_completed_appends_log_rfid_audit_completed);
     RUN_TEST(test_bus_rfid_event_inactive_session_writes_nothing);
     RUN_TEST(test_bus_detach_stops_handler_firing);

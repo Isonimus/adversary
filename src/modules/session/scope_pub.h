@@ -84,6 +84,12 @@ inline void publishScopeDecision(EventType type, const char* ssid,
 }  // namespace detail
 
 /// Publish SCOPE_REJECTED for a silently-filtered autohunt candidate.
+/// `include_bssid=false` emits `kind=ssid` with a zeroed bssid (slice-0263).
+/// When `include_bssid=true`, the `kind` field defaults to `bssid` — which
+/// is correct when the gate matched by BSSID. Callers who matched by SSID or
+/// know their decision is SSID-shaped should pass include_bssid=false even
+/// when they have a real BSSID in hand, so the audit log tells the truth
+/// about WHICH scope entry drove the decision (slice-0265).
 inline void publishScopeRejected(const char* ssid, const uint8_t bssid[6],
                                  uint8_t channel, const char* reason,
                                  bool include_bssid = true) {

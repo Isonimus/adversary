@@ -22,13 +22,12 @@ constexpr const char* EVENT_SESSION_START = "session.start";
 constexpr const char* EVENT_SESSION_RESUMED = "session.resumed";
 constexpr const char* EVENT_SESSION_END = "session.end";
 
-constexpr const char* EVENT_SCAN_COMPLETED = "log.scan.completed";
+// slice-0265: EVENT_SCAN_COMPLETED and EVENT_RFID_AUDIT_PROGRESS dropped.
 constexpr const char* EVENT_HANDSHAKE_CAPTURED = "log.handshake.captured";
 constexpr const char* EVENT_CREDENTIAL_CAPTURED = "log.credential.captured";
 constexpr const char* EVENT_ATTACK_STATE_CHANGED = "log.attack.state_changed";
 constexpr const char* EVENT_SCOPE_REJECTED = "log.scope.rejected";
 constexpr const char* EVENT_SCOPE_OVERRIDE = "log.scope.override";
-constexpr const char* EVENT_RFID_AUDIT_PROGRESS = "log.rfid.audit_progress";
 constexpr const char* EVENT_RFID_KEY_FOUND = "log.rfid.key_found";
 constexpr const char* EVENT_RFID_AUDIT_COMPLETED = "log.rfid.audit_completed";
 
@@ -55,6 +54,32 @@ const char* handshakeTypeName(uint8_t type) {
     }
 }
 
+// slice-0265: decode attack_type ids. Values mirror AttackTypeId in
+// core/attack_type_id.h; keep in sync if that enum grows.
+const char* attackTypeName(uint32_t t) {
+    switch (t) {
+        case 0: return "deauth";
+        case 1: return "beacon_spam";
+        case 2: return "probe_flood";
+        case 3: return "handshake";
+        case 6: return "deauth_packet";
+        default: return "unknown";
+    }
+}
+
+// slice-0265: decode attack-state ids. All attack modules share the same
+// {IDLE, RUNNING, PAUSED, COMPLETED, ERROR} shape (0..4).
+const char* attackStateName(int s) {
+    switch (s) {
+        case 0: return "idle";
+        case 1: return "running";
+        case 2: return "paused";
+        case 3: return "completed";
+        case 4: return "error";
+        default: return "unknown";
+    }
+}
+
 void formatKey6(const uint8_t key[6], char out[18]) {
     std::snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x",
                   key[0], key[1], key[2], key[3], key[4], key[5]);
@@ -77,13 +102,11 @@ SessionRecorder::SessionRecorder(SessionEventIO& io)
     : io_(io)
     , writer_()
     , nowFn_(nullptr)
-    , handler_scan_(EventBus::INVALID_HANDLER_ID)
     , handler_handshake_(EventBus::INVALID_HANDLER_ID)
     , handler_credential_(EventBus::INVALID_HANDLER_ID)
     , handler_attack_state_(EventBus::INVALID_HANDLER_ID)
     , handler_scope_rejected_(EventBus::INVALID_HANDLER_ID)
     , handler_scope_override_(EventBus::INVALID_HANDLER_ID)
-    , handler_rfid_audit_progress_(EventBus::INVALID_HANDLER_ID)
     , handler_rfid_key_found_(EventBus::INVALID_HANDLER_ID)
     , handler_rfid_audit_completed_(EventBus::INVALID_HANDLER_ID)
     , payload_doc_() {}
@@ -133,8 +156,6 @@ void SessionRecorder::emitEnd_() {
 }
 
 bool SessionRecorder::attachToBus(EventBus& bus) {
-    handler_scan_ = bus.subscribe(EventType::WIFI_SCAN_COMPLETED,
-        [this](const EventData& e) { logScanCompleted_(e); });
     handler_handshake_ = bus.subscribe(EventType::HANDSHAKE_CAPTURED,
         [this](const EventData& e) { logHandshakeCaptured_(e); });
     handler_credential_ = bus.subscribe(EventType::CREDENTIAL_CAPTURED,
@@ -145,19 +166,15 @@ bool SessionRecorder::attachToBus(EventBus& bus) {
         [this](const EventData& e) { logScopeDecision_(EVENT_SCOPE_REJECTED, e); });
     handler_scope_override_ = bus.subscribe(EventType::SCOPE_OVERRIDE,
         [this](const EventData& e) { logScopeDecision_(EVENT_SCOPE_OVERRIDE, e); });
-    handler_rfid_audit_progress_ = bus.subscribe(EventType::RFID_AUDIT_PROGRESS,
-        [this](const EventData& e) { logRfidAuditProgress_(e); });
     handler_rfid_key_found_ = bus.subscribe(EventType::RFID_KEY_FOUND,
         [this](const EventData& e) { logRfidKeyFound_(e); });
     handler_rfid_audit_completed_ = bus.subscribe(EventType::RFID_AUDIT_COMPLETED,
         [this](const EventData& e) { logRfidAuditCompleted_(e); });
-    const bool ok = handler_scan_ != EventBus::INVALID_HANDLER_ID
-                 && handler_handshake_ != EventBus::INVALID_HANDLER_ID
+    const bool ok = handler_handshake_ != EventBus::INVALID_HANDLER_ID
                  && handler_credential_ != EventBus::INVALID_HANDLER_ID
                  && handler_attack_state_ != EventBus::INVALID_HANDLER_ID
                  && handler_scope_rejected_ != EventBus::INVALID_HANDLER_ID
                  && handler_scope_override_ != EventBus::INVALID_HANDLER_ID
-                 && handler_rfid_audit_progress_ != EventBus::INVALID_HANDLER_ID
                  && handler_rfid_key_found_ != EventBus::INVALID_HANDLER_ID
                  && handler_rfid_audit_completed_ != EventBus::INVALID_HANDLER_ID;
     if (!ok) detachFromBus(bus);
@@ -165,10 +182,6 @@ bool SessionRecorder::attachToBus(EventBus& bus) {
 }
 
 void SessionRecorder::detachFromBus(EventBus& bus) {
-    if (handler_scan_ != EventBus::INVALID_HANDLER_ID) {
-        bus.unsubscribe(handler_scan_);
-        handler_scan_ = EventBus::INVALID_HANDLER_ID;
-    }
     if (handler_handshake_ != EventBus::INVALID_HANDLER_ID) {
         bus.unsubscribe(handler_handshake_);
         handler_handshake_ = EventBus::INVALID_HANDLER_ID;
@@ -189,10 +202,6 @@ void SessionRecorder::detachFromBus(EventBus& bus) {
         bus.unsubscribe(handler_scope_override_);
         handler_scope_override_ = EventBus::INVALID_HANDLER_ID;
     }
-    if (handler_rfid_audit_progress_ != EventBus::INVALID_HANDLER_ID) {
-        bus.unsubscribe(handler_rfid_audit_progress_);
-        handler_rfid_audit_progress_ = EventBus::INVALID_HANDLER_ID;
-    }
     if (handler_rfid_key_found_ != EventBus::INVALID_HANDLER_ID) {
         bus.unsubscribe(handler_rfid_key_found_);
         handler_rfid_key_found_ = EventBus::INVALID_HANDLER_ID;
@@ -200,17 +209,6 @@ void SessionRecorder::detachFromBus(EventBus& bus) {
     if (handler_rfid_audit_completed_ != EventBus::INVALID_HANDLER_ID) {
         bus.unsubscribe(handler_rfid_audit_completed_);
         handler_rfid_audit_completed_ = EventBus::INVALID_HANDLER_ID;
-    }
-}
-
-void SessionRecorder::logScanCompleted_(const EventData& e) {
-    if (!writer_.has_value()) return;
-    payload_doc_.clear();
-    payload_doc_["count"] = e.payload.scan.count;
-    payload_doc_["duration_ms"] = e.payload.scan.duration;
-    if (!writer_->appendEvent(EVENT_SCAN_COMPLETED,
-                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
-        logAppendFailure(EVENT_SCAN_COMPLETED);
     }
 }
 
@@ -248,9 +246,11 @@ void SessionRecorder::logCredentialCaptured_(const EventData& e) {
 void SessionRecorder::logAttackStateChanged_(const EventData& e) {
     if (!writer_.has_value()) return;
     payload_doc_.clear();
-    payload_doc_["attack_type"] = e.payload.attack.attackType;
-    payload_doc_["old_state"] = e.payload.attack.oldState;
-    payload_doc_["new_state"] = e.payload.attack.newState;
+    // slice-0265: string-decoded at write time so post-engagement reports are
+    // readable without carrying the enum source around.
+    payload_doc_["attack_type"] = attackTypeName(e.payload.attack.attackType);
+    payload_doc_["old_state"] = attackStateName(e.payload.attack.oldState);
+    payload_doc_["new_state"] = attackStateName(e.payload.attack.newState);
     payload_doc_["packet_count"] = e.payload.attack.packetCount;
     if (!writer_->appendEvent(EVENT_ATTACK_STATE_CHANGED,
                               payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
@@ -270,18 +270,6 @@ void SessionRecorder::logScopeDecision_(const char* type, const EventData& e) {
     payload_doc_["reason"] = e.payload.scope.reason;
     if (!writer_->appendEvent(type, payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
         logAppendFailure(type);
-    }
-}
-
-void SessionRecorder::logRfidAuditProgress_(const EventData& e) {
-    if (!writer_.has_value()) return;
-    payload_doc_.clear();
-    payload_doc_["sector"] = e.payload.rfidAuditProgress.sector;
-    payload_doc_["keys_found"] = e.payload.rfidAuditProgress.keys_found;
-    payload_doc_["elapsed_ms"] = e.payload.rfidAuditProgress.elapsed_ms;
-    if (!writer_->appendEvent(EVENT_RFID_AUDIT_PROGRESS,
-                              payload_doc_.as<ArduinoJson::JsonVariantConst>())) {
-        logAppendFailure(EVENT_RFID_AUDIT_PROGRESS);
     }
 }
 
