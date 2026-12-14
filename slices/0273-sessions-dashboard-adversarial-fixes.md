@@ -156,3 +156,26 @@ instance, so no helper extraction (CLAUDE.md §3 rule-of-three).
 ## As built
 
 (filled in at merge)
+
+## Amendment — 2026-12-14: field-verified on cardputer
+
+Shipped as commit `db1ed65`. All six defects fixed in a single bundle on
+the shared surfaces: events handler, dashboard JS, sessions screen.
+
+- Pass-1 and snap-forward in `handleApiSessionEvents` both loop across
+  chunk windows; a line longer than `kMaxEventLineBytes` (16 KiB)
+  returns 500 rather than silently truncating.
+- `kEventChunkBytes` and `kMaxEventLineBytes` named; magic `4096`
+  retired at this handler's call sites.
+- `switchView` in `dashboard.js` cancels `_eventPoll`; cadence dropped
+  from 50 ms to 300 ms.
+- `onConfirm` in `sessions_screen.cpp` captures the `deleteSession`
+  bool and fires a `ToastType::ERROR` "Delete failed" on false; the
+  per-file status branches on `filesRemoved == 1` for correct plural.
+
+Measurements: native 1723/1723 PASS. Cardputer build SUCCESS. All five
+on-device verify steps field-passed on cardputer 2026-12-14: oversize
+line streams through, resumed mid-oversize offset advances, poll stops
+on nav switch, fail toast surfaces on injected delete failure, single
+file reads "1 file removed".
+
