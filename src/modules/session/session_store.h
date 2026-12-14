@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <ctime>
+#include <functional>
 
 #include "utils/clock_source.h"
 
@@ -107,6 +108,21 @@ public:
     /// Remove `/adversary/sessions/<id>/` recursively. Returns true if the
     /// directory is gone afterwards (either removed or never existed).
     virtual bool removeSession(const SessionId& id) = 0;
+
+    /// Progress callback: invoked after each file unlink during a
+    /// recursive session-directory removal, with the cumulative file count
+    /// so the UI can update a status line. Slice-0272.
+    using DeleteProgress = std::function<void(size_t filesRemoved)>;
+
+    /// Same as `removeSession(id)` but invokes `onStep` after every file
+    /// unlink + yields between steps so a UI thread can animate a busy
+    /// overlay instead of looking frozen. Default implementation ignores
+    /// the callback and falls through to the atomic form, so stubs (test
+    /// FakeIO) need no update.
+    virtual bool removeSession(const SessionId& id, DeleteProgress onStep) {
+        (void)onStep;
+        return removeSession(id);
+    }
 };
 
 /// Callback fired when a session is deleted, so other subsystems (e.g. the
@@ -164,6 +180,12 @@ public:
     /// pointed at `id`. Fires `onDeleted` if one is installed, so the
     /// capture manifest can null its references in the same pass.
     bool deleteSession(const SessionId& id);
+
+    /// Same as `deleteSession(id)` but forwards a per-file progress
+    /// callback to the backend so the UI can animate during the SD walk
+    /// (slice-0272). The callback runs on the caller's thread between
+    /// per-file yields.
+    bool deleteSession(const SessionId& id, SessionIO::DeleteProgress onStep);
 
     /// Walk `/adversary/sessions/*/meta.json` (newest-first by directory
     /// mtime) and fill `out[]` up to `cap`. Returns the count written.

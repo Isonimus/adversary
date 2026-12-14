@@ -75,6 +75,44 @@ bool removeDirRecursive(const char* path) {
     return SD.rmdir(path);
 }
 
+/// slice-0272: identical walk to removeDirRecursive but invokes `onStep`
+/// after each file unlink and yields between steps so the UI task can
+/// animate a busy overlay. `counter` threads through the recursion so the
+/// callback sees the cumulative file count, not the per-directory one.
+bool removeDirRecursiveWithProgress(const char* path,
+                                    SessionIO::DeleteProgress& onStep,
+                                    size_t& counter) {
+    File dir = SD.open(path);
+    if (!dir) return true;
+    if (!dir.isDirectory()) {
+        dir.close();
+        const bool ok = SD.remove(path);
+        if (ok) { ++counter; onStep(counter); yield(); }
+        return ok;
+    }
+    File entry = dir.openNextFile();
+    while (entry) {
+        char child[128];
+        std::snprintf(child, sizeof(child), "%s/%s", path, entry.name());
+        const bool isDir = entry.isDirectory();
+        entry.close();
+        if (isDir) {
+            if (!removeDirRecursiveWithProgress(child, onStep, counter)) {
+                dir.close();
+                return false;
+            }
+        } else {
+            if (!SD.remove(child)) { dir.close(); return false; }
+            ++counter;
+            onStep(counter);
+            yield();
+        }
+        entry = dir.openNextFile();
+    }
+    dir.close();
+    return SD.rmdir(path);
+}
+
 }  // namespace
 
 SdSessionIO::SdSessionIO() {}
@@ -157,6 +195,14 @@ bool SdSessionIO::removeSession(const SessionId& id) {
     char dir[128];
     sessionDir(id, dir, sizeof(dir));
     return removeDirRecursive(dir);
+}
+
+bool SdSessionIO::removeSession(const SessionId& id, DeleteProgress onStep) {
+    if (!onStep) return removeSession(id);
+    char dir[128];
+    sessionDir(id, dir, sizeof(dir));
+    size_t counter = 0;
+    return removeDirRecursiveWithProgress(dir, onStep, counter);
 }
 
 }  // namespace session

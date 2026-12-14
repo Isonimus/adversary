@@ -24,6 +24,7 @@ public:
     bool readMeta(const SessionId& id, CurrentSession& out) override;
     bool writeMeta(const CurrentSession& session) override;
     bool removeSession(const SessionId& id) override;
+    bool removeSession(const SessionId& id, DeleteProgress onStep) override;
 };
 
 }  // namespace session

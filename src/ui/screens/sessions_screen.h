@@ -28,6 +28,7 @@
 #include "../components/scrollable_list.h"
 #include "../components/action_menu.h"
 #include "../components/action_button.h"
+#include "../components/busy_overlay.h"
 #include "../components/confirm_dialog.h"
 #include "../components/text_input_popup.h"
 #include "../components/toast_manager.h"
@@ -69,6 +70,7 @@ private:
         RedactChoice,
         ClockWarn,
         DeleteConfirm,
+        Deleting,        // slice-0272: BusyOverlay up while removeSession runs
         DiscardConfirm,
         ActionsMenu,
         OrphanRecovery,
@@ -125,6 +127,7 @@ private:
     ui::FooterHints footerHints_;
     ui::ActionMenu actionsMenu_;
     ui::ConfirmDialog confirmDialog_;
+    ui::BusyOverlay busyOverlay_;
     TextInputPopup nameInput_;
     // Owned sub-screen: the wizard drives it inline during Phase::ScopePicker
     // so the hand-off stays within SessionsScreen (no ScreenManager plumbing).

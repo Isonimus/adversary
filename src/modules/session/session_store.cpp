@@ -266,9 +266,15 @@ bool SessionStore::endSession() {
 }
 
 bool SessionStore::deleteSession(const SessionId& id) {
+    return deleteSession(id, nullptr);
+}
+
+bool SessionStore::deleteSession(const SessionId& id,
+                                 SessionIO::DeleteProgress onStep) {
     const bool wasCurrent =
         hasCurrent_ && std::strcmp(current_.id.value, id.value) == 0;
-    if (!io_.removeSession(id)) return false;
+    const bool removed = onStep ? io_.removeSession(id, onStep) : io_.removeSession(id);
+    if (!removed) return false;
     if (wasCurrent) {
         // slice-0263: fire the end cascade BEFORE clearing current_ so the recorder
         // has a valid writer_ to emit session.end, and ScopeTable + CaptureRegistry

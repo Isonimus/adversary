@@ -19,6 +19,11 @@
 #include "utils/log.h"
 #ifdef ESP32
 #include <Arduino.h>
+// Forward decl (see main.cpp): forces one full UI frame now. Used during
+// long synchronous deletes so the BusyOverlay animates instead of looking
+// frozen (slice-0272). Same pattern the rfid_screen uses during RFID
+// restore and the server_menu_screen uses while the HTTP server boots.
+extern void adversary_ui_render_forced();
 #endif
 
 #include <cstdio>
@@ -100,6 +105,7 @@ void SessionsScreen::hide() {
     summaryCount_ = 0;
     actionsMenu_.hide();
     confirmDialog_.hide();
+    busyOverlay_.hide();
     nameInput_.hide();
     scopePicker_.hide();
 }
@@ -211,11 +217,36 @@ void SessionsScreen::showDeleteConfirm() {
     confirmDialog_.clearDetails();
     confirmDialog_.addDetail(targetId_.value);
     confirmDialog_.setOnConfirm([this]() {
-        store().deleteSession(targetId_);
+        // slice-0272: swap the confirm dialog for the BusyOverlay before the
+        // SD walk begins, then drive the overlay from the per-file progress
+        // callback so it animates while the delete runs. Without this the
+        // dialog sits with "Confirm" lit for the full delete and looks frozen.
         confirmDialog_.hide();
+        phase_ = Phase::Deleting;
+        busyOverlay_.setTitle("Deleting session");
+        busyOverlay_.setStatus("...");
+        busyOverlay_.show();
+        needsRedraw_ = true;
+#ifdef ESP32
+        adversary_ui_render_forced();  // first visible overlay frame
+#endif
+        auto onStep = [this](size_t filesRemoved) {
+            char line[48];
+            std::snprintf(line, sizeof(line), "%u files removed",
+                          static_cast<unsigned>(filesRemoved));
+            busyOverlay_.setStatus(line);
+            busyOverlay_.tick();
+            needsRedraw_ = true;
+#ifdef ESP32
+            adversary_ui_render_forced();
+#endif
+        };
+        store().deleteSession(targetId_, onStep);
+        busyOverlay_.hide();
         reloadSessions();
         phase_ = Phase::List;
         setFooterForPhase();
+        needsRedraw_ = true;
     });
     confirmDialog_.setOnCancel([this]() {
         confirmDialog_.hide();
@@ -427,6 +458,14 @@ bool SessionsScreen::handleInput(char key) {
         case Phase::DiscardConfirm:
         case Phase::ClockWarn:
             return confirmDialog_.handleInput(key);
+        case Phase::Deleting:
+            // slice-0272: the BusyOverlay has no cancel path (SD unlinks are
+            // not safely interruptible mid-walk) and the main task is in the
+            // delete call anyway, so key events never reach this handler
+            // during an actual delete. The case exists so the enum switch is
+            // exhaustive and a stray post-delete key does not fall through
+            // to list navigation.
+            return true;
         case Phase::ActionsMenu:
         case Phase::OrphanRecovery:
             return actionsMenu_.handleInput(key);
@@ -634,6 +673,7 @@ void SessionsScreen::render(Canvas& canvas) {
     if (nameInput_.isVisible())    nameInput_.render(canvas);
     if (confirmDialog_.isVisible()) confirmDialog_.render(canvas);
     if (actionsMenu_.isVisible())  actionsMenu_.render(canvas);
+    if (busyOverlay_.isVisible())  busyOverlay_.render(canvas);
 #else
     (void)canvas;
 #endif
