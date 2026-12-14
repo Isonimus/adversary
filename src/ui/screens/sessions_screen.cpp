@@ -232,8 +232,14 @@ void SessionsScreen::showDeleteConfirm() {
 #endif
         auto onStep = [this](size_t filesRemoved) {
             char line[48];
-            std::snprintf(line, sizeof(line), "%u files removed",
-                          static_cast<unsigned>(filesRemoved));
+            // Pluralisation branch: "1 file removed" vs "N files removed"
+            // (slice-0273 fix for adversarial bug #6).
+            if (filesRemoved == 1) {
+                std::snprintf(line, sizeof(line), "1 file removed");
+            } else {
+                std::snprintf(line, sizeof(line), "%u files removed",
+                              static_cast<unsigned>(filesRemoved));
+            }
             busyOverlay_.setStatus(line);
             busyOverlay_.tick();
             needsRedraw_ = true;
@@ -241,8 +247,14 @@ void SessionsScreen::showDeleteConfirm() {
             adversary_ui_render_forced();
 #endif
         };
-        store().deleteSession(targetId_, onStep);
+        // Fail-loud on partial SD unlink: surface a toast and keep the row
+        // in the refreshed list so the operator can retry (slice-0273 fix
+        // for adversarial bug #5).
+        const bool deleted = store().deleteSession(targetId_, onStep);
         busyOverlay_.hide();
+        if (!deleted) {
+            ToastManager::getInstance().show("Delete failed", ToastType::ERROR);
+        }
         reloadSessions();
         phase_ = Phase::List;
         setFooterForPhase();

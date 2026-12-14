@@ -945,6 +945,8 @@ void ServerManager::handleApiSessionEvents(const char* idStr) {
         limit = static_cast<size_t>(strtoul(server_->arg("limit").c_str(), nullptr, 10));
     }
     constexpr size_t kLimitHardMax = 262144;  // 256 KB per ADR-0270 decision 3
+    constexpr size_t kEventChunkBytes = 4096;  // SD read window; stack-local below
+    constexpr size_t kMaxEventLineBytes = 16 * 1024;  // corrupt-day ceiling (slice-0273)
     if (limit == 0 || limit > kLimitHardMax) limit = kLimitHardMax;
 
     char path[128];
@@ -979,17 +981,44 @@ void ServerManager::handleApiSessionEvents(const char* idStr) {
     // already one past a '\n', but a tampered or hand-constructed query may
     // land mid-line, so the handler still scans forward defensively.
     size_t readPos = plan.aligned_start;
-    uint8_t chunk[4096];
+    uint8_t chunk[kEventChunkBytes];
     if (readPos > 0 && !f.seek(readPos)) {
         server_->send(500, "application/json", "{\"error\":\"Seek failed\"}");
         f.close();
         return;
     }
     if (readPos > 0) {
-        const size_t got = f.read(chunk, sizeof(chunk));
-        const size_t snap = snapForwardToLineStart(
-            reinterpret_cast<const char*>(chunk), got, readPos);
-        if (snap >= got) {
+        // A resumed offset may land inside a line that spans multiple chunk
+        // windows, so the snap-forward loops until it finds a '\n' or crosses
+        // the oversize-line ceiling (slice-0273 fix for adversarial bug #2).
+        size_t snapBytesScanned = 0;
+        bool snapped = false;
+        while (readPos < total) {
+            const size_t got = f.read(chunk, sizeof(chunk));
+            if (got == 0) break;
+            const size_t snap = snapForwardToLineStart(
+                reinterpret_cast<const char*>(chunk), got, readPos);
+            if (snap < got) {
+                readPos += snap;
+                snapped = true;
+                break;
+            }
+            snapBytesScanned += got;
+            if (snapBytesScanned > kMaxEventLineBytes) {
+                server_->send(500, "application/json",
+                              "{\"error\":\"Event line exceeds max\"}");
+                f.close();
+                return;
+            }
+            readPos += got;
+            if (!f.seek(readPos)) {
+                server_->send(500, "application/json", "{\"error\":\"Seek failed\"}");
+                f.close();
+                return;
+            }
+        }
+        if (!snapped) {
+            // Reached EOF without finding a '\n' after the resume offset.
             std::snprintf(hdrNext, sizeof(hdrNext), "%u", static_cast<unsigned>(total));
             server_->sendHeader("X-Session-Day-Bytes", hdrTotal);
             server_->sendHeader("X-Session-Day-Next-Offset", hdrNext);
@@ -998,7 +1027,6 @@ void ServerManager::handleApiSessionEvents(const char* idStr) {
             f.close();
             return;
         }
-        readPos += snap;
         if (!f.seek(readPos)) {
             server_->send(500, "application/json", "{\"error\":\"Seek failed\"}");
             f.close();
@@ -1010,20 +1038,36 @@ void ServerManager::handleApiSessionEvents(const char* idStr) {
     // requires every header to land before send(); we need next-offset to
     // know how far pass 2 will stream. Two SD reads of the window is the
     // honest price for a correct header.
+    //
+    // A single NDJSON event can span multiple chunk windows, so a window with
+    // no newline no longer short-circuits; the loop keeps reading until it
+    // either finds a newline or the in-progress line crosses the oversize
+    // ceiling (slice-0273 fix for adversarial bug #1).
     size_t emitEnd = readPos;
-    size_t scanned = 0;
     size_t scanPos = readPos;
-    while (scanPos < total && scanned < limit) {
+    size_t bytesSinceLastNl = 0;
+    while (scanPos < total && (emitEnd - readPos) < limit) {
         const size_t got = f.read(chunk, sizeof(chunk));
         if (got == 0) break;
         size_t lastNlPlusOne = 0;
         for (size_t i = 0; i < got; ++i) {
             if (chunk[i] == '\n') lastNlPlusOne = i + 1;
         }
-        if (lastNlPlusOne == 0) break;  // no newline in this window
-        emitEnd  = scanPos + lastNlPlusOne;
-        scanned += lastNlPlusOne;
-        scanPos  = emitEnd;
+        if (lastNlPlusOne == 0) {
+            bytesSinceLastNl += got;
+            if (bytesSinceLastNl > kMaxEventLineBytes) {
+                server_->send(500, "application/json",
+                              "{\"error\":\"Event line exceeds max\"}");
+                f.close();
+                return;
+            }
+            scanPos += got;
+            if (!f.seek(scanPos)) break;
+            continue;
+        }
+        emitEnd = scanPos + lastNlPlusOne;
+        bytesSinceLastNl = got - lastNlPlusOne;
+        scanPos = emitEnd;
         if (!f.seek(scanPos)) break;
     }
 

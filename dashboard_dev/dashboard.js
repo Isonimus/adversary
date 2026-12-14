@@ -109,6 +109,11 @@ class Dashboard {
     /* --- Navigation --- */
 
     switchView(viewId) {
+        // Any pending events poll belongs to the Sessions view; leaving it
+        // running out-of-view keeps hammering /api/sessions/*/events on the
+        // device (slice-0273 fix for adversarial bug #3).
+        if (this._eventPoll) { clearTimeout(this._eventPoll); this._eventPoll = null; }
+
         this.views.forEach(v => v.classList.remove('active'));
         document.getElementById(viewId).classList.add('active');
 
@@ -203,7 +208,10 @@ class Dashboard {
             if (atBottom) pre.scrollTop = pre.scrollHeight;
             status.textContent = `${next} / ${total} bytes`;
             offset = next;
-            this._eventPoll = setTimeout(poll, 50);
+            // 300 ms gives ~210 KB/s ceiling at 64 KiB per chunk, enough for
+            // a human-paced scroll and gentle on the ~43 KiB post-WiFi-init
+            // contiguous ceiling (slice-0273 fix for adversarial bug #4).
+            this._eventPoll = setTimeout(poll, 300);
         };
         poll();
     }
