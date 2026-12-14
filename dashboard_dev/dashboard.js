@@ -35,6 +35,37 @@ const combinedStatusInfo = (wpa, pc) => {
 const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
 
+// Binary units (KiB/MiB/GiB): SD block math is binary and the operator thinks
+// in blocks. One decimal below 10 of each step, zero at or above (slice-0274).
+const formatBytes = (n) => {
+    const bytes = Number(n) || 0;
+    if (bytes < 1024) return `${bytes} B`;
+    const units = ['KiB', 'MiB', 'GiB'];
+    let val = bytes / 1024;
+    let u = 0;
+    while (val >= 1024 && u < units.length - 1) { val /= 1024; u += 1; }
+    return `${val < 10 ? val.toFixed(1) : Math.round(val)} ${units[u]}`;
+};
+
+// A YYYYMMDD folder name. 19700101 means the recorder stamped with no RTC
+// available (ADR-0254); show the operator-pitched placeholder instead of the
+// epoch (slice-0274).
+const formatSessionDay = (day) => {
+    if (day === '19700101') return '(no RTC)';
+    const m = /^(\d{4})(\d{2})(\d{2})$/.exec(day || '');
+    if (!m) return day;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (isNaN(d.getTime())) return day;
+    return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+};
+
+// Today's day in the same YYYYMMDD shape the device folder uses, local time.
+const todaySessionDay = () => {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+};
+
 class Dashboard {
     constructor() {
         this.apiBase = '/api';
@@ -135,17 +166,26 @@ class Dashboard {
         list.innerHTML = '<tr><td colspan="3">Loading...</td></tr>';
         const data = await this.fetchData('/sessions');
         if (!Array.isArray(data) || data.length === 0) {
-            list.innerHTML = '<tr><td colspan="3">No sessions on SD.</td></tr>';
+            list.innerHTML = '<tr><td colspan="3">No sessions yet</td></tr>';
             return;
         }
         list.innerHTML = data.map((s) => `
-            <tr data-sid="${escapeHtml(s.id)}" style="cursor:pointer;">
+            <tr data-sid="${escapeHtml(s.id)}" role="button" tabindex="0" style="cursor:pointer;">
               <td>${escapeHtml(s.name || s.id)}</td>
               <td>${escapeHtml(s.state)}</td>
               <td>${new Date((s.created_at || 0) * 1000).toISOString().replace('T',' ').slice(0,19)}</td>
             </tr>`).join('');
         list.querySelectorAll('tr[data-sid]').forEach((row) => {
-            row.addEventListener('click', () => this.openSession(row.dataset.sid));
+            const open = () => this.openSession(row.dataset.sid);
+            row.addEventListener('click', open);
+            // Keyboard activation (slice-0274): Enter/Space mirror click so
+            // the row is reachable without a mouse.
+            row.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    open();
+                }
+            });
         });
     }
 
@@ -175,10 +215,19 @@ class Dashboard {
             daysEl.textContent = 'No event days recorded.';
             return;
         }
-        daysEl.innerHTML = 'Day: ' + days.map((d) => `
-            <button type="button" data-day="${escapeHtml(d.day)}" class="day-btn">${escapeHtml(d.day)} (${d.bytes}B)</button>`).join(' ');
+        // Byte-unit scaling, locale date, and a (no RTC) fallback make raw
+        // folder numbers legible at a glance (slice-0274). The live-day class
+        // marks today so the operator knows which day is still being written.
+        const today = todaySessionDay();
+        daysEl.innerHTML = 'Day: ' + days.map((d) => {
+            const live = d.day === today ? ' is-live' : '';
+            return `<button type="button" data-day="${escapeHtml(d.day)}" class="day-btn${live}">${escapeHtml(formatSessionDay(d.day))} (${formatBytes(d.bytes)})</button>`;
+        }).join(' ');
         daysEl.querySelectorAll('.day-btn').forEach((b) => {
-            b.addEventListener('click', () => this.streamDay(id, b.dataset.day));
+            b.addEventListener('click', () => {
+                daysEl.querySelectorAll('.day-btn').forEach((sib) => sib.classList.toggle('is-active', sib === b));
+                this.streamDay(id, b.dataset.day);
+            });
         });
     }
 
@@ -186,16 +235,22 @@ class Dashboard {
         if (this._eventPoll) { clearTimeout(this._eventPoll); this._eventPoll = null; }
         const pre = document.getElementById('session-events');
         const status = document.getElementById('session-events-status');
-        pre.textContent = '';
+        // Placeholder until the first fetch returns, so the pane does not
+        // read blank on the open-click delay (slice-0274).
+        pre.textContent = 'Loading...';
+        status.textContent = '';
+        let firstChunk = true;
         let offset = 0;
         const poll = async () => {
             const url = `${this.apiBase}/sessions/${encodeURIComponent(id)}/events?day=${encodeURIComponent(day)}&offset=${offset}&limit=65536`;
             const res = await fetch(url);
             if (res.status === 204) {
+                if (firstChunk) { pre.textContent = ''; firstChunk = false; }
                 status.textContent = `End of ${day}. ${offset} bytes read.`;
                 return;
             }
             if (!res.ok) {
+                if (firstChunk) { pre.textContent = ''; firstChunk = false; }
                 status.textContent = `Error ${res.status}`;
                 return;
             }
@@ -204,6 +259,7 @@ class Dashboard {
             const text = await res.text();
             // Follow tail only if the user hasn't scrolled up.
             const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 32;
+            if (firstChunk) { pre.textContent = ''; firstChunk = false; }
             pre.textContent += text;
             if (atBottom) pre.scrollTop = pre.scrollHeight;
             status.textContent = `${next} / ${total} bytes`;
@@ -302,6 +358,10 @@ class Dashboard {
         const data = await this.fetchData('/files/handshakes');
         if (!data) return;
 
+        if (data.length === 0) {
+            list.innerHTML = '<tr><td colspan="4" style="color: var(--text-secondary)">No handshakes yet</td></tr>';
+            return;
+        }
         list.innerHTML = '';
         data.forEach(file => {
             const tr = document.createElement('tr');
@@ -324,8 +384,13 @@ class Dashboard {
         const sessions = await this.fetchData('/files/captures') || [];
         const packets = await this.fetchData('/files/packets') || [];
 
+        const combined = [...sessions, ...packets];
+        if (combined.length === 0) {
+            list.innerHTML = '<tr><td colspan="3" style="color: var(--text-secondary)">No captures yet</td></tr>';
+            return;
+        }
         list.innerHTML = '';
-        [...sessions, ...packets].forEach(file => {
+        combined.forEach(file => {
             const tr = document.createElement('tr');
             tr.innerHTML = `<td>${escapeHtml(file.name)}</td><td>${(file.size / 1024).toFixed(0)} KB</td><td>${escapeHtml(file.category)}</td>`;
             list.appendChild(tr);
@@ -340,7 +405,7 @@ class Dashboard {
 
         const data = await this.fetchData('/files/wardriving');
         if (!data || data.length === 0) {
-            list.innerHTML = '<tr><td colspan="2" style="color: var(--text-secondary)">No wardriving sessions found</td></tr>';
+            list.innerHTML = '<tr><td colspan="2" style="color: var(--text-secondary)">No wardriving sessions yet</td></tr>';
             return;
         }
 

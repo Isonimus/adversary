@@ -34,8 +34,12 @@ struct ProgressBarStyle {
 class ProgressBar {
 public:
     /// Number of tick() steps for the indeterminate segment to traverse the
-    /// bar once. Picked so one traversal takes ~800 ms at the 40 ms/tick
-    /// overlay redraw cadence (slice-0272 §Design).
+    /// bar once. Cadence is caller-driven: BusyOverlay::tick() runs once per
+    /// unit of work the host loop completes (e.g. one per SD unlink in the
+    /// session-delete walk), not on a fixed timer. 20 steps reads as "in
+    /// motion" without feeling jittery across the expected work rates
+    /// (slice-0272 §Design; comment corrected in slice-0274 after the
+    /// cadence turned out to be event-driven, not 40 ms/tick).
     static constexpr uint8_t INDETERMINATE_STEPS = 20;
     /// Fraction of the inner (border-subtracted) width the moving segment
     /// occupies. 25 % reads as "chunk in motion" without looking like a

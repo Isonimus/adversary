@@ -916,6 +916,17 @@ void ServerManager::handleApiSessionDays(const char* idStr) {
     serializeJson(out, response);
     server_->sendHeader("Connection", "close");
     server_->send(200, "application/json", response);
+
+    // Probe-then-retire (ADR-0121 pattern, slice-0274): the handler walks
+    // /adversary/sessions/*/ on the LoopTask stack and the worst-case was
+    // unmeasured. Log the high-water once per boot; the number lands in
+    // slice-0274 ## As built and this block is removed.
+    static bool stackLogged = false;
+    if (!stackLogged) {
+        stackLogged = true;
+        Serial.printf("STACK,sessions_days=%u\n",
+                      static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+    }
 #endif
 }
 
@@ -1069,6 +1080,16 @@ void ServerManager::handleApiSessionEvents(const char* idStr) {
         bytesSinceLastNl = got - lastNlPlusOne;
         scanPos = emitEnd;
         if (!f.seek(scanPos)) break;
+    }
+
+    // Defensive clamp (slice-0274): pass 1 only breaks the loop at a '\n',
+    // so emitEnd can overshoot `limit` by at most one line. The ceiling is
+    // `limit + kMaxEventLineBytes` by construction; a clamp here keeps a
+    // future refactor of the break logic from silently emitting megabytes.
+    // Clamps at a '\n' because every advance of emitEnd inside the loop was
+    // one.
+    if ((emitEnd - readPos) > limit + kMaxEventLineBytes) {
+        emitEnd = readPos + limit + kMaxEventLineBytes;
     }
 
     if (emitEnd == readPos) {

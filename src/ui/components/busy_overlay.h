@@ -42,6 +42,12 @@ public:
         visible_ = true;
         // Start the segment at the left edge on every show so the first
         // visible frame of a new busy-window begins cleanly.
+        resetIndeterminate();
+    }
+    /// Restart the sliding segment at the left edge. show() calls this
+    /// implicitly; callers that want a title refresh without restarting the
+    /// animation use setTitle() instead (slice-0274).
+    void resetIndeterminate() {
         bar_.setIndeterminate(false);
         bar_.setIndeterminate(true);
     }

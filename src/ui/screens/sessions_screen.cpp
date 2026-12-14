@@ -144,6 +144,12 @@ void SessionsScreen::setFooterForPhase() {
                 {'`', "Discard"},
             });
             break;
+        case Phase::Deleting:
+            // Sync SD walk, no cancel path (slice-0272). Explicit empty hints
+            // so a stray render during the delete does not advertise Back
+            // while the handler is blocking in deleteSession().
+            footerHints_.setHints({});
+            break;
         default:
             // Modal/sub-screen phases: hints from the base screen are not
             // reachable, but keep a sensible set loaded so a stray render
@@ -223,6 +229,9 @@ void SessionsScreen::showDeleteConfirm() {
         // dialog sits with "Confirm" lit for the full delete and looks frozen.
         confirmDialog_.hide();
         phase_ = Phase::Deleting;
+        // Defensive: arm the Deleting-phase footer so if the busy overlay ever
+        // yields the footer back, the hints read the right phase (slice-0274).
+        setFooterForPhase();
         busyOverlay_.setTitle("Deleting session");
         busyOverlay_.setStatus("...");
         busyOverlay_.show();
