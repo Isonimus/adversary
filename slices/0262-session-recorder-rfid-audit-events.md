@@ -104,3 +104,14 @@ per audit end). `SessionRecorder` grew three handlers, three log methods, and
 one `formatKey6` helper. Four new native tests (22/22 total in
 `test_session_recorder`). Cardputer build: RAM 24.0% (78776 B, +8 B vs
 slice-0261); Flash 81.1% (2709919 B, +1992 B).
+
+## Amendment — 2026-12-14
+
+Backfill of the CLAUDE.md §3.5 footprint posture for the `EventData` union
+(ledger audit item). The three new payload structs measure 8 B
+(`RFIDAuditProgressEventData`), 9 B (`RFIDKeyFoundEventData`), and 8 B
+(`RFIDAuditCompletedEventData`), each well under the pre-slice union max
+of 167 B held by `CredentialEventData`. `sizeof(union payload)` is
+unchanged at 168 B after the slice. The 8 B RAM delta recorded above is
+the three new `HandlerId` members on `SessionRecorder`, not a union
+growth.

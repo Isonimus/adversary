@@ -215,3 +215,12 @@ Behavioural device verification of the autohunt gate rides the operator's
 next real hunt with a loaded scope CSV: `skippedOutOfScope_` rises in
 `updateAutoHunt()` logs and the active session's NDJSON gains
 `log.scope.rejected` lines per non-matching AP.
+
+## Amendment — 2026-12-14
+
+Backfill of the CLAUDE.md §3.5 footprint posture for the `EventData` union
+(ledger audit item). `ScopeDecisionEventData` measures 73 B, well under
+the pre-slice max of 167 B held by `CredentialEventData`; `sizeof(union
+payload)` is unchanged at 168 B after the slice. The 8 B RAM delta
+recorded above is the two new `HandlerId` members on `SessionRecorder`
+for `SCOPE_REJECTED` / `SCOPE_OVERRIDE`, not a union growth.

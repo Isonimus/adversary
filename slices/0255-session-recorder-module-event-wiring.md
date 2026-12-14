@@ -176,3 +176,12 @@ Verification: `pio test -e native -f test_session_recorder` → 15/15 PASS in
 2.06 s (7 lifecycle + 8 bus). `pio run -e cardputer -j 2` → SUCCESS;
 RAM 24.0% (78744 B, +8 B over slice-0254), Flash 80.8% (2702059 B, +2916 B
 over slice-0254).
+
+## Amendment — 2026-12-14
+
+Backfill of the CLAUDE.md §3.5 footprint posture for the `EventData` union
+(ledger audit item). Measured at commit time: the union payload is 168 B,
+driven by `CredentialEventData` at 167 B. Slice-0255 consumes existing
+union members only (no new payload struct); union size is unchanged. The
+8 B RAM delta recorded above is the four `HandlerId` + `bool attached_`
+subscription state on the recorder itself, not a union growth.
