@@ -301,7 +301,27 @@ void WiFiScanner::processResults() {
     // Fill PMF bits by sniffing beacons on each discovered channel. Done
     // between scan completion and the WIFI_SCAN_COMPLETED event so every
     // consumer sees the bits already on the record (ADR-0153, slice-0154).
+    // The same pass now also fills the AKM mask (slice-0275).
     runPmfSniffPass();
+
+    // Derive the four-tier deauth-resistance classification (ADR-0271).
+    // Pure function over fields the sniff pass has just filled; must run
+    // before the WIFI_SCAN_COMPLETED event so the row ships tier-tagged.
+    for (auto& net : m_networks) {
+        // WPA1-only (`WPA_PSK` alone) advertises the vendor WPA IE (0xDD), not
+        // the RSN IE: no PMF concept applies, so it falls into OPEN per
+        // ADR-0271 §1. Mixed WPA/WPA2 (`WPA_WPA2_PSK`) does carry an RSN IE
+        // and goes through the normal path.
+        const bool rsnProtected =
+            net.security != WiFiSecurity::OPEN &&
+            net.security != WiFiSecurity::WEP &&
+            net.security != WiFiSecurity::WPA_PSK &&
+            net.security != WiFiSecurity::UNKNOWN;
+        net.pmfTier = utils::classifyPmfTier(rsnProtected,
+                                             net.pmfCapable,
+                                             net.pmfRequired,
+                                             net.akmMask);
+    }
 
     // ROGUE_AP session-history pre-pass (slice-0191). Every row is observed
     // before classification so two clones in the same scan see each other
@@ -493,6 +513,20 @@ bool WiFiScanner::applyPmfBitsByBssid(std::vector<NetworkInfo>& list,
     return false;
 }
 
+bool WiFiScanner::applyAkmMaskByBssid(std::vector<NetworkInfo>& list,
+                                      const uint8_t bssid[6],
+                                      utils::RsnAkmMask akmMask) {
+    for (auto& net : list) {
+        if (memcmp(net.bssid, bssid, 6) == 0) {
+            // OR because the dwell can see the same BSSID in several beacons;
+            // a later beacon with a subset of AKMs must not clear earlier bits.
+            net.akmMask = static_cast<utils::RsnAkmMask>(net.akmMask | akmMask);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool WiFiScanner::applySurveillanceIeByBssid(std::vector<NetworkInfo>& list,
                                              const uint8_t bssid[6]) {
     for (auto& net : list) {
@@ -557,11 +591,13 @@ void IRAM_ATTR pmfSniffRxCallback(void* buf, wifi_promiscuous_pkt_type_t type) {
         const uint8_t tagLen = tagged[off + 1];
         if (off + 2 + static_cast<size_t>(tagLen) > taggedLen) break;
         if (tag == adversary::utils::RSN_IE_ELEMENT_ID) {
-            bool mfpc = false, mfpr = false;
-            if (adversary::utils::parseRsnPmfBits(tagged + off,
-                                                   static_cast<size_t>(2) + tagLen,
-                                                   &mfpc, &mfpr)) {
-                WiFiScanner::applyPmfBitsByBssid(*g_pmfSniffList, bssid, mfpc, mfpr);
+            adversary::utils::RsnCapabilities caps;
+            if (adversary::utils::parseRsnCapabilities(tagged + off,
+                                                       static_cast<size_t>(2) + tagLen,
+                                                       &caps)) {
+                WiFiScanner::applyPmfBitsByBssid(*g_pmfSniffList, bssid,
+                                                 caps.mfpc, caps.mfpr);
+                WiFiScanner::applyAkmMaskByBssid(*g_pmfSniffList, bssid, caps.akmMask);
             }
             break;  // one RSN IE per beacon
         }

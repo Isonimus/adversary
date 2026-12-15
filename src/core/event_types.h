@@ -37,6 +37,7 @@ enum class EventType : uint16_t {
     ATTACK_TARGET_SELECTED = 206,  // Scanner/Sniffer: operator chose an attack + its target
     WIFI_TRACK_TARGET_SELECTED = 207,  // Scanner: operator chose an AP to proximity-track
     LAN_RECON_TARGET_SELECTED  = 208,  // Scanner: operator chose "LAN recon" on an AP (slice-0178)
+    WIFI_AP_INFO_SELECTED      = 209,  // Scanner: operator chose "Info" on an AP (slice-0275)
 
     // =========================================================================
     // Handshake Capture (220-229)

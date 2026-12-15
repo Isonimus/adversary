@@ -49,6 +49,7 @@
 #include "ui/screens/wifi_ap_tracker_screen.h"
 #include "ui/screens/lan_recon_screen.h"
 #include "ui/screens/lan_host_details_screen.h"
+#include "ui/screens/ap_info_screen.h"
 
 namespace adversary {
 
@@ -115,6 +116,8 @@ void registerAllScreens(ScreenManager& manager) {
         []() -> IScreen* { return new LanReconScreen(); });
     manager.registerFactory(ScreenId::LAN_HOST_DETAILS,
         []() -> IScreen* { return new LanHostDetailsScreen(); });
+    manager.registerFactory(ScreenId::AP_INFO,
+        []() -> IScreen* { return new ApInfoScreen(); });
 
     // Settings owns a cross-screen jump to Saved Networks. The active screen is
     // re-synced from the manager at the top of loop(), so setActiveScreen() here
