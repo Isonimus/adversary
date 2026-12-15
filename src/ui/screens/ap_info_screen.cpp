@@ -19,7 +19,6 @@
 #endif
 
 #include <cstdio>
-#include <cstring>
 #include <utility>
 
 namespace adversary {
@@ -71,7 +70,10 @@ ApInfoScreen::ApInfoScreen()
 
 void ApInfoScreen::show() {
     net_ = g_pendingNet;
-    memset(&g_pendingNet, 0, sizeof(g_pendingNet));
+    // Reset the handoff slot via assignment, not memset: NetworkInfo holds a
+    // std::string, and memset over its internal pointer is UB (cppcheck
+    // memsetClass).
+    g_pendingNet = NetworkInfo{};
 
     active_ = true;
     shouldExit_ = false;
