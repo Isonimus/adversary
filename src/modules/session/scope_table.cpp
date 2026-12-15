@@ -201,7 +201,10 @@ bool buildEntry(const char* kind, const char* value, const char* note,
             return true;
         }
     } else {
-        std::snprintf(reason, sizeof(reason), "unknown kind '%s'", kind ? kind : "");
+        // Cap the echoed kind so a long caller-supplied string cannot truncate
+        // the rest of the reason (gcc -Wformat-truncation=). 32 chars is well
+        // over any legitimate kind token and leaves room for the frame.
+        std::snprintf(reason, sizeof(reason), "unknown kind '%.32s'", kind ? kind : "");
     }
 
     char msg[128];

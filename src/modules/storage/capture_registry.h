@@ -246,7 +246,11 @@ public:
      */
     void setActiveSessionTag(const char* id) {
         if (id && id[0] != '\0' && std::strlen(id) < SESSION_TAG_LEN) {
-            std::snprintf(activeSessionTag_, sizeof(activeSessionTag_), "%s", id);
+            // The length guard above proves the copy fits, but gcc's
+            // -Wformat-truncation= cannot see that. strncpy with explicit
+            // NUL avoids the warning without widening the buffer.
+            std::strncpy(activeSessionTag_, id, SESSION_TAG_LEN - 1);
+            activeSessionTag_[SESSION_TAG_LEN - 1] = '\0';
         } else {
             activeSessionTag_[0] = '\0';
         }

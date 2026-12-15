@@ -351,10 +351,17 @@ void SessionsScreen::startWizard() {
 #else
     gmtime_r(&now, &tmbuf);
 #endif
+    // Clamp components so gcc can prove each %0Nd fits in its width;
+    // tm_year+1900 as a plain int otherwise trips -Wformat-truncation=.
+    const unsigned year = static_cast<unsigned>(tmbuf.tm_year + 1900) % 10000u;
+    const unsigned mon  = static_cast<unsigned>(tmbuf.tm_mon + 1) % 100u;
+    const unsigned day  = static_cast<unsigned>(tmbuf.tm_mday) % 100u;
+    const unsigned hh   = static_cast<unsigned>(tmbuf.tm_hour) % 100u;
+    const unsigned mm   = static_cast<unsigned>(tmbuf.tm_min) % 100u;
+    const unsigned ss   = static_cast<unsigned>(tmbuf.tm_sec) % 100u;
     std::snprintf(wizardName_, session::SESSION_NAME_LEN,
-                  "session_%04d%02d%02d_%02d%02d%02d",
-                  tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
-                  tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec);
+                  "session_%04u%02u%02u_%02u%02u%02u",
+                  year, mon, day, hh, mm, ss);
     wizardScope_[0] = '\0';
     wizardRedact_ = false;
     redactScroll_.setItemCount(REDACT_ROW_COUNT);

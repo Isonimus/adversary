@@ -179,8 +179,9 @@ bool SdSessionIO::writeMeta(const CurrentSession& session) {
 
     // Write-then-rename over a temp sibling so a crash mid-write leaves the
     // previous meta.json intact. The temp name includes ".tmp" to keep it out
-    // of listSessions, which does not open non-dir entries.
-    char tmp[128];
+    // of listSessions, which does not open non-dir entries. Buffer sized to
+    // hold `path` plus ".tmp" so gcc -Wformat-truncation= is satisfied.
+    char tmp[sizeof(path) + 4];
     std::snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     File f = SD.open(tmp, FILE_WRITE);
     if (!f) return false;

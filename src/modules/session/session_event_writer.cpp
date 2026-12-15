@@ -40,8 +40,13 @@ void formatUtcDay(std::time_t ts, char* out, size_t cap) {
 #else
     gmtime_r(&ts, &tmbuf);
 #endif
-    std::snprintf(out, cap, "%04d-%02d-%02d",
-                  tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday);
+    // Clamp components so gcc can see each %0Nd prints exactly N digits;
+    // tm_year+1900 is a plain int and gcc assumes its full int width
+    // otherwise, failing -Wformat-truncation=.
+    const unsigned year = static_cast<unsigned>(tmbuf.tm_year + 1900) % 10000u;
+    const unsigned mon  = static_cast<unsigned>(tmbuf.tm_mon + 1) % 100u;
+    const unsigned day  = static_cast<unsigned>(tmbuf.tm_mday) % 100u;
+    std::snprintf(out, cap, "%04u-%02u-%02u", year, mon, day);
 }
 
 }  // namespace

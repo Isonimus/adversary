@@ -52,7 +52,9 @@ bool loadMetaDoc(const SessionId& id, ArduinoJson::JsonDocument& doc) {
 bool writeMetaDoc(const SessionId& id, ArduinoJson::JsonDocument& doc) {
     char path[128];
     metaPath(id, path, sizeof(path));
-    char tmp[128];
+    // Buffer sized to hold `path` plus ".tmp" so gcc -Wformat-truncation= is
+    // satisfied without widening the general-purpose path buffer.
+    char tmp[sizeof(path) + 4];
     std::snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     char buf[META_BUF_CAP];
     const size_t n = ArduinoJson::serializeJson(doc, buf, sizeof(buf));

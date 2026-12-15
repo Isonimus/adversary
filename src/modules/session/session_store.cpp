@@ -45,9 +45,16 @@ void defaultIdGenerator(SessionId& out) {
     static uint16_t counter = 0x1234;
     nonce = counter++;
 #endif
-    std::snprintf(out.value, SESSION_ID_LEN, "%04d%02d%02d_%02d%02d%02d_%04x",
-                  tmbuf.tm_year + 1900, tmbuf.tm_mon + 1, tmbuf.tm_mday,
-                  tmbuf.tm_hour, tmbuf.tm_min, tmbuf.tm_sec, nonce);
+    // Clamp components so gcc can prove each %0Nd/%04x fits; otherwise the int
+    // tm_year+1900 is treated as full-width int and -Wformat-truncation= fires.
+    const unsigned year = static_cast<unsigned>(tmbuf.tm_year + 1900) % 10000u;
+    const unsigned mon  = static_cast<unsigned>(tmbuf.tm_mon + 1) % 100u;
+    const unsigned day  = static_cast<unsigned>(tmbuf.tm_mday) % 100u;
+    const unsigned hh   = static_cast<unsigned>(tmbuf.tm_hour) % 100u;
+    const unsigned mm   = static_cast<unsigned>(tmbuf.tm_min) % 100u;
+    const unsigned ss   = static_cast<unsigned>(tmbuf.tm_sec) % 100u;
+    std::snprintf(out.value, SESSION_ID_LEN, "%04u%02u%02u_%02u%02u%02u_%04x",
+                  year, mon, day, hh, mm, ss, nonce);
 }
 
 // Default HMAC generator: 32 random bytes -> 64 hex chars. Caller allocates
