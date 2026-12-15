@@ -307,6 +307,13 @@ void WiFiScanner::processResults() {
     // Derive the four-tier deauth-resistance classification (ADR-0271).
     // Pure function over fields the sniff pass has just filled; must run
     // before the WIFI_SCAN_COMPLETED event so the row ships tier-tagged.
+    //
+    // Thread note: runPmfSniffPass() returns after esp_wifi_set_promiscuous(false),
+    // which per the IDF contract (component esp_wifi: esp_wifi_set_promiscuous
+    // docs) drains in-flight RX callbacks before returning. That guarantees the
+    // mask / cap writes the sniff callback did under g_pmfSniffList are visible
+    // here without an explicit barrier. If that contract ever changes, add a
+    // SemaphoreHandle around applyAkmMaskByBssid and this loop.
     for (auto& net : m_networks) {
         // WPA1-only (`WPA_PSK` alone) advertises the vendor WPA IE (0xDD), not
         // the RSN IE: no PMF concept applies, so it falls into OPEN per

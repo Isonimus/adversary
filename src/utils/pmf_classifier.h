@@ -60,7 +60,11 @@ constexpr const char* pmfTierLabel(PmfTier tier) {
 constexpr PmfTier classifyPmfTier(bool rsnProtected, bool mfpc, bool mfpr,
                                   RsnAkmMask akmMask) {
     if (!rsnProtected) return PmfTier::OPEN;
-    if (mfpr) return PmfTier::HARD;
+    // 802.11 requires MFPR=1 to imply MFPC=1. A beacon with MFPR=1 and MFPC=0
+    // is spec-invalid: no compliant station negotiates PMF, so deauth still
+    // works and the honest operator-facing tier is VULN, not HARD. Guarding
+    // HARD on (mfpc && mfpr) refuses to let a bogus beacon lie about enforcement.
+    if (mfpc && mfpr) return PmfTier::HARD;
     const bool hasPsk = (akmMask & AKM_PSK) != 0;
     const bool hasSae = (akmMask & AKM_SAE) != 0;
     if (mfpc && hasPsk && hasSae) return PmfTier::TRAN;

@@ -12,6 +12,7 @@
 #include "modules/storage/settings_manager.h"
 #include "utils/oui_lookup.h"
 #include "utils/pmf_classifier.h"
+#include "utils/log.h"
 #include "config/config.h"
 
 #ifdef ESP32
@@ -93,7 +94,13 @@ void ApInfoScreen::hide() {
 void ApInfoScreen::buildLines() {
     lineCount_ = 0;
     auto push = [this](uint16_t color, const char* fmt, auto&&... args) {
-        if (lineCount_ >= kMaxLines) return;
+        if (lineCount_ >= kMaxLines) {
+            // Fail-loud: silent truncation hides the day someone adds a
+            // section without bumping kMaxLines. A LOG_W is cheap and gets
+            // noticed on the console.
+            LOG_W("APINFO", "line budget %u exhausted; truncating", (unsigned)kMaxLines);
+            return;
+        }
         std::snprintf(lines_[lineCount_], kLineBytes, fmt,
                       std::forward<decltype(args)>(args)...);
         lineColors_[lineCount_] = color;
@@ -189,6 +196,9 @@ void ApInfoScreen::render(Canvas& canvas) {
 
     const int16_t listTop = config::STATUS_BAR_HEIGHT + 4;
     const int16_t availableHeight = canvas.height() - listTop - 16;
+    // Dense info page: 12 px row (below theme::LIST_ITEM_HEIGHT = 20) fits the
+    // ~22 lines this page produces without heavy scrolling; UI-STYLE.md allows
+    // the deviation with a rationale, see RadioScreen precedent.
     const int16_t lineHeight = 12;
     const int16_t x = 6;
 
@@ -207,6 +217,9 @@ void ApInfoScreen::render(Canvas& canvas) {
 }
 
 bool ApInfoScreen::handleInput(char key) {
+    // House rule: back/cancel honours both the Cardputer backtick and the
+    // USB-host ESC (0x1B). Normalise before dispatch.
+    if (key == 0x1B) key = '`';
     char action = 0;
     if (footerHints_.handleInputWithDispatch(key, action)) {
         if (action) return handleInput(action);

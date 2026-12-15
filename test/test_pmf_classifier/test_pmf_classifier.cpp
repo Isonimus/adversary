@@ -31,14 +31,18 @@ void test_open_wins_regardless_of_bits(void) {
 }
 
 void test_mfpr_is_hard(void) {
-    // Any RSN row with MFPR=1 is HARD. The classic WPA3-only shape (SAE,
-    // MFPC=1, MFPR=1) and a WPA2-PMF-required shape (PSK, MFPR=1) both land
-    // here.
-    TEST_ASSERT_EQUAL(PmfTier::HARD, classifyPmfTier(true, true,  true, AKM_SAE));
-    TEST_ASSERT_EQUAL(PmfTier::HARD, classifyPmfTier(true, true,  true, AKM_PSK));
-    // MFPR can also be set with MFPC=0 in badly configured APs; we still call
-    // it HARD because MFPR is the actionable bit (ADR-0153).
-    TEST_ASSERT_EQUAL(PmfTier::HARD, classifyPmfTier(true, false, true, AKM_PSK));
+    // The classic WPA3-only shape (SAE, MFPC=1, MFPR=1) and a well-formed
+    // WPA2-PMF-required shape (PSK, MFPC=1, MFPR=1) both land in HARD.
+    TEST_ASSERT_EQUAL(PmfTier::HARD, classifyPmfTier(true, true, true, AKM_SAE));
+    TEST_ASSERT_EQUAL(PmfTier::HARD, classifyPmfTier(true, true, true, AKM_PSK));
+}
+
+void test_mfpr_without_mfpc_is_not_hard(void) {
+    // Spec-invalid beacon (MFPR=1, MFPC=0): no compliant client negotiates
+    // PMF, deauth still works, operator-facing tier is VULN. Catches the
+    // earlier "MFPR is the actionable bit" misclassification.
+    TEST_ASSERT_EQUAL(PmfTier::VULN, classifyPmfTier(true, false, true, AKM_PSK));
+    TEST_ASSERT_EQUAL(PmfTier::VULN, classifyPmfTier(true, false, true, AKM_SAE));
 }
 
 void test_tran_needs_both_psk_and_sae(void) {
@@ -83,6 +87,7 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_open_wins_regardless_of_bits);
     RUN_TEST(test_mfpr_is_hard);
+    RUN_TEST(test_mfpr_without_mfpc_is_not_hard);
     RUN_TEST(test_tran_needs_both_psk_and_sae);
     RUN_TEST(test_mfpc_only_without_both_akms_is_vuln);
     RUN_TEST(test_vuln_is_rsn_with_no_pmf);

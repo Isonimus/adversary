@@ -97,10 +97,13 @@ void ScannerScreen::init() {
     m_needsRedraw = true;
     m_lastNetworkCount = 0;
     m_lastUpdate = 0;  // Force redraw on next render
-    // Reset the filter on a fresh entry: a filter is engagement-local, not a
-    // sticky preference (ADR-0271 §5 / slice-0275).
+    // Reset filter and sort on a fresh entry: both are engagement-local view
+    // state, not sticky preferences (ADR-0271 §5 / slice-0275). Co-located
+    // here so future-you doesn't have to guess which reset lives in the
+    // constructor vs. init().
     m_filterMode = ScannerFilter::ALL;
     m_filteredIndices.clear();
+    m_sortMode = SortMode::SIGNAL;
     
     // Delete old canvas to force recreation with fresh display reference
     if (m_canvas) {
@@ -719,9 +722,11 @@ void ScannerScreen::render(Canvas& canvas) {
     const char* sortLabel;
     switch (m_sortMode) {
         case SortMode::SIGNAL:  sortLabel = "Sort:Signal"; break;
-        case SortMode::CHANNEL: sortLabel = "Sort:Channel"; break;
-        case SortMode::SSID:    sortLabel = "Sort:ABC"; break;
-        default:                sortLabel = "Sort:???"; break;
+        // "Sort:Channel" would push the 3-hint footer 2-4 px past the 240 px
+        // panel when focused; "Sort:Ch" is the shortest unambiguous form.
+        case SortMode::CHANNEL: sortLabel = "Sort:Ch";     break;
+        case SortMode::SSID:    sortLabel = "Sort:ABC";    break;
+        default:                sortLabel = "Sort:???";    break;
     }
     // Filter is a list-wide operation so it lives on the footer next to Sort,
     // not in the per-AP action menu (which is unreachable when the filter
@@ -808,10 +813,12 @@ void drawTierChip(Canvas& canvas, int16_t rightX, int16_t y, utils::PmfTier tier
         return;
     }
     canvas.fillRect(x, y, kChipW, kChipH, fill);
-    // Ink-on-paper: chip text in the row background keeps high contrast on
-    // every tier fill (green, yellow, red, grey) across every theme without
-    // needing a per-tier text colour.
-    canvas.setTextColor(theme::BG_PRIMARY());
+    // Ink-on-paper: BG_PRIMARY against the saturated HARD/TRAN/VULN fills has
+    // high contrast on every theme. OPEN's fill is TEXT_SECONDARY (grey): on
+    // the Mono theme BG_PRIMARY becomes grey-on-grey and the label disappears,
+    // so OPEN prints TEXT_PRIMARY instead.
+    canvas.setTextColor(tier == utils::PmfTier::OPEN ? theme::TEXT_PRIMARY()
+                                                    : theme::BG_PRIMARY());
     canvas.setTextSize(1);
     const char* label = utils::pmfTierLabel(tier);
     const int16_t textPx = static_cast<int16_t>(strlen(label)) *
@@ -865,7 +872,7 @@ void ScannerScreen::drawNetworkEntry(Canvas& canvas, const NetworkInfo& net,
     // to cross-check against Wireshark. OPEN rows carry no RSN IE, so the
     // digits would be meaningless there and we skip them.
     if (net.pmfTier != utils::PmfTier::OPEN) {
-        snprintf(info, sizeof(info), "CH:%02d %s %ddBm %d/%d",
+        snprintf(info, sizeof(info), "CH:%02d %s %ddBm PMF %d/%d",
                  net.channel, net.getSecurityString(), net.rssi,
                  net.pmfCapable ? 1 : 0, net.pmfRequired ? 1 : 0);
     } else {
