@@ -859,9 +859,19 @@ void ScannerScreen::drawNetworkEntry(Canvas& canvas, const NetworkInfo& net,
     canvas.setTextColor(theme::TEXT_SECONDARY());
     canvas.setCursor(24, y + 14);
 
-    char info[32];
-    snprintf(info, sizeof(info), "CH:%02d %s %ddBm",
-             net.channel, net.getSecurityString(), net.rssi);
+    char info[48];
+    // Append MFPC/MFPR to the info line for RSN rows (issue #82): the chip
+    // encodes the tier, the digits give the raw bits a recon operator wants
+    // to cross-check against Wireshark. OPEN rows carry no RSN IE, so the
+    // digits would be meaningless there and we skip them.
+    if (net.pmfTier != utils::PmfTier::OPEN) {
+        snprintf(info, sizeof(info), "CH:%02d %s %ddBm %d/%d",
+                 net.channel, net.getSecurityString(), net.rssi,
+                 net.pmfCapable ? 1 : 0, net.pmfRequired ? 1 : 0);
+    } else {
+        snprintf(info, sizeof(info), "CH:%02d %s %ddBm",
+                 net.channel, net.getSecurityString(), net.rssi);
+    }
     canvas.print(info);
 
     // Capture-state badges on the right of line 2 (ADR-0271 §3 moved them
