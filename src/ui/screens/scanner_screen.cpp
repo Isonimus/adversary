@@ -12,6 +12,7 @@
 #include "ui/screen_manager.h"
 #include "ui/components/toast_manager.h"
 #include "ui/screens/lan_recon_screen.h"
+#include "ui/screens/ap_info_screen.h"
 #include "modules/storage/capture_registry.h"
 #include "modules/storage/handshake_metadata.h"
 
@@ -36,6 +37,24 @@ static void publishAttackTarget(ScreenId target, const NetworkInfo& net) {
 static void queueTrackTarget(const NetworkInfo& net) {
     EventData evt(EventType::WIFI_TRACK_TARGET_SELECTED);
     evt.payload.attackTarget.targetScreen = static_cast<int16_t>(ScreenId::WIFI_AP_TRACKER);
+    memcpy(evt.payload.attackTarget.bssid, net.bssid, 6);
+    strncpy(evt.payload.attackTarget.ssid, net.ssid.c_str(), 32);
+    evt.payload.attackTarget.ssid[32] = '\0';
+    evt.payload.attackTarget.channel = net.channel;
+    EventBus::getInstance().queue(evt);
+}
+
+// Stash the full NetworkInfo for the per-AP info screen and queue the
+// navigation (slice-0275). Same "queue, don't publish" discipline as
+// queueTrackTarget: the main loop drains after the scanner's input call
+// stack unwinds, so the scanner cannot be deleted mid-call. The whole
+// snapshot (not just bssid/ssid/channel) rides along because the info
+// screen needs pmfTier, pmfCapable, pmfRequired, akmMask, security and
+// surveillance_ie — none of which the ScreenParams channel carries.
+static void queueInfoTarget(const NetworkInfo& net) {
+    ApInfoScreen::setPendingNetwork(net);
+    EventData evt(EventType::WIFI_AP_INFO_SELECTED);
+    evt.payload.attackTarget.targetScreen = static_cast<int16_t>(ScreenId::AP_INFO);
     memcpy(evt.payload.attackTarget.bssid, net.bssid, 6);
     strncpy(evt.payload.attackTarget.ssid, net.ssid.c_str(), 32);
     evt.payload.attackTarget.ssid[32] = '\0';
@@ -78,6 +97,13 @@ void ScannerScreen::init() {
     m_needsRedraw = true;
     m_lastNetworkCount = 0;
     m_lastUpdate = 0;  // Force redraw on next render
+    // Reset filter and sort on a fresh entry: both are engagement-local view
+    // state, not sticky preferences (ADR-0271 §5 / slice-0275). Co-located
+    // here so future-you doesn't have to guess which reset lives in the
+    // constructor vs. init().
+    m_filterMode = ScannerFilter::ALL;
+    m_filteredIndices.clear();
+    m_sortMode = SortMode::SIGNAL;
     
     // Delete old canvas to force recreation with fresh display reference
     if (m_canvas) {
@@ -105,7 +131,8 @@ void ScannerScreen::show() {
     // Initialize footer hints (Enter/Back are universal, not shown)
     footerHints_.setHints({
         {'R', "Rescan", true},
-        {'S', "Sort:Signal", true}
+        {'S', "Sort:Signal", true},
+        {'F', "Filter:All", true}
     });
     footerHints_.setFocus(false);
     
@@ -206,6 +233,11 @@ bool ScannerScreen::handleInput(char key) {
         case 'S':
             cycleSortMode();
             return true;
+
+        case 'f':  // Filter cycle: All -> HARD -> VULN -> All (slice-0275).
+        case 'F':
+            cycleFilterMode();
+            return true;
             
         case '\n':
         case '\r':
@@ -238,19 +270,31 @@ bool ScannerScreen::handleInput(char key) {
 }
 
 void ScannerScreen::navigateUp() {
-    m_list.setItemCount((int)m_scanner.getNetworkCount());
+    // Navigate against the filtered view size so arrow keys don't walk past
+    // the end of the visible list when a filter is active (slice-0275).
+    rebuildFilteredIndices();
+    m_list.setItemCount(static_cast<int>(m_filteredIndices.size()));
     m_list.moveUp();  // wraps to last; model keeps the selection on screen
     m_needsRedraw = true;
 }
 
 void ScannerScreen::navigateDown() {
-    m_list.setItemCount((int)m_scanner.getNetworkCount());
+    rebuildFilteredIndices();
+    m_list.setItemCount(static_cast<int>(m_filteredIndices.size()));
     m_list.moveDown();  // wraps to first; model keeps the selection on screen
     m_needsRedraw = true;
 }
 
 void ScannerScreen::selectCurrent() {
-    const NetworkInfo* net = m_scanner.getNetwork(static_cast<size_t>(m_list.selectedIndex()));
+    // The list model indexes over the filtered view (slice-0275), so map
+    // back to the underlying scanner index before fetching. A filter cycle
+    // between render and select is tolerated because rebuildFilteredIndices
+    // is cheap and the index is bounds-checked.
+    rebuildFilteredIndices();
+    const size_t viewIdx = static_cast<size_t>(m_list.selectedIndex());
+    if (viewIdx >= m_filteredIndices.size()) return;
+    const size_t scannerIdx = static_cast<size_t>(m_filteredIndices[viewIdx]);
+    const NetworkInfo* net = m_scanner.getNetwork(scannerIdx);
     if (net) {
         // Store selected network for use when action is chosen
         m_selectedNetwork = *net;
@@ -259,6 +303,22 @@ void ScannerScreen::selectCurrent() {
         setupActionMenu();
         m_actionMenu.show();
         m_needsRedraw = true;
+    }
+}
+
+void ScannerScreen::rebuildFilteredIndices() {
+    const auto& networks = m_scanner.getNetworks();
+    m_filteredIndices.clear();
+    m_filteredIndices.reserve(networks.size());
+    for (size_t i = 0; i < networks.size(); ++i) {
+        const auto& net = networks[i];
+        bool keep = true;
+        switch (m_filterMode) {
+            case ScannerFilter::ALL:  keep = true; break;
+            case ScannerFilter::HARD: keep = (net.pmfTier == utils::PmfTier::HARD); break;
+            case ScannerFilter::VULN: keep = (net.pmfTier == utils::PmfTier::VULN); break;
+        }
+        if (keep) m_filteredIndices.push_back(static_cast<uint16_t>(i));
     }
 }
 
@@ -272,6 +332,12 @@ void ScannerScreen::setupActionMenu() {
     m_actionMenu.setTitle(titleStr);
     m_actionMenu.setSubtitle(nullptr);
     
+    // Info sits first because it is read-only and never needs the operator
+    // to acknowledge an attack side-effect. `I` dodges the `D`/Deauth hotkey
+    // collision that an earlier naming attempt (`Details`) would have hit
+    // (slice-0275, ADR-0271 §4).
+    m_actionMenu.addItem('I', "Info", true);
+
     // Add available attack options
     m_actionMenu.addItem('D', "Deauth", true);
     m_actionMenu.addItem('H', "Handshake Capture", true);
@@ -406,17 +472,25 @@ void ScannerScreen::handleAction(char action) {
             break;
         }
             
-        case 'I':  // Info
+        case 'I':  // Info (slice-0275): open the per-AP read-only info screen.
         case 'i':
-            LOG_I("SCANNER", "Network Info: SSID=%s, BSSID=%02X:%02X:%02X:%02X:%02X:%02X, CH=%d, RSSI=%d",
-                  m_selectedNetwork.ssid.c_str(),
-                  m_selectedNetwork.bssid[0], m_selectedNetwork.bssid[1],
-                  m_selectedNetwork.bssid[2], m_selectedNetwork.bssid[3],
-                  m_selectedNetwork.bssid[4], m_selectedNetwork.bssid[5],
-                  m_selectedNetwork.channel, m_selectedNetwork.rssi);
-            // INFO is not an attack: the line above is the whole behaviour. No event.
+            LOG_I("SCANNER", "Info selected for %s", m_selectedNetwork.ssid.c_str());
+            queueInfoTarget(m_selectedNetwork);
             break;
+
     }
+}
+
+void ScannerScreen::cycleFilterMode() {
+    switch (m_filterMode) {
+        case ScannerFilter::ALL:  m_filterMode = ScannerFilter::HARD; break;
+        case ScannerFilter::HARD: m_filterMode = ScannerFilter::VULN; break;
+        case ScannerFilter::VULN: m_filterMode = ScannerFilter::ALL;  break;
+    }
+    // Reset selection so a filter change does not leave the cursor pointing
+    // past the end of the shrunk view.
+    m_list.setSelectedIndex(0);
+    m_needsRedraw = true;
 }
 
 void ScannerScreen::queueLanReconTarget(const char* password) {
@@ -592,27 +666,42 @@ void ScannerScreen::render(Canvas& canvas) {
     int16_t screenHeight = canvas.height();
     
     const auto& networks = m_scanner.getNetworks();
-    
+    rebuildFilteredIndices();
+
     canvas.fillScreen(theme::BG_PRIMARY());
-    
+
     drawHeader(canvas);
-    
+
     int16_t contentY = HEADER_HEIGHT;
     int16_t footerHeight = ui::FOOTER_HEIGHT;
     int16_t contentHeight = screenHeight - HEADER_HEIGHT - footerHeight;
 
-    m_list.setItemCount((int)networks.size());
+    m_list.setItemCount(static_cast<int>(m_filteredIndices.size()));
 
-    if (networks.empty()) {
+    if (m_filteredIndices.empty()) {
         canvas.setTextColor(theme::TEXT_DISABLED());
         canvas.setTextSize(1);
-        
-        const char* msg = m_scanning ? "Scanning..." : "No networks found";
+
+        // The empty-state message tells the operator which of the three
+        // reasons the list is blank: scanning, truly empty, or filtered.
+        // A silent filter looks like a bug from the row's point of view.
+        const char* msg;
+        if (m_scanning && networks.empty()) {
+            msg = "Scanning...";
+        } else if (networks.empty()) {
+            msg = "No networks found";
+        } else if (m_filterMode == ScannerFilter::HARD) {
+            msg = "No HARD networks";
+        } else if (m_filterMode == ScannerFilter::VULN) {
+            msg = "No VULN networks";
+        } else {
+            msg = "No networks found";
+        }
         int16_t textWidth = static_cast<int16_t>(strlen(msg) * theme::FONT_CELL_WIDTH);
         canvas.setCursor((screenWidth - textWidth) / 2, contentY + contentHeight / 2 - 4);
         canvas.print(msg);
-        
-        if (m_scanning) {
+
+        if (m_scanning && networks.empty()) {
             static uint8_t spin = 0;
             const char spinChars[] = "|/-\\";
             canvas.setCursor((screenWidth - textWidth) / 2 - 12, contentY + contentHeight / 2 - 4);
@@ -623,7 +712,9 @@ void ScannerScreen::render(Canvas& canvas) {
         // selection on screen, and draws the unified thumb (replacing the up/down triangles).
         ScrollableList::render(canvas, m_list, 0, contentY, screenWidth, contentHeight, ENTRY_HEIGHT,
             [this, &networks](Canvas& c, int idx, int16_t entryY, bool isSelected) {
-                drawNetworkEntry(c, networks[idx], entryY, isSelected);
+                const size_t scannerIdx =
+                    static_cast<size_t>(m_filteredIndices[static_cast<size_t>(idx)]);
+                drawNetworkEntry(c, networks[scannerIdx], entryY, isSelected);
             });
     }
     
@@ -631,13 +722,26 @@ void ScannerScreen::render(Canvas& canvas) {
     const char* sortLabel;
     switch (m_sortMode) {
         case SortMode::SIGNAL:  sortLabel = "Sort:Signal"; break;
-        case SortMode::CHANNEL: sortLabel = "Sort:Channel"; break;
-        case SortMode::SSID:    sortLabel = "Sort:ABC"; break;
-        default:                sortLabel = "Sort:???"; break;
+        // "Sort:Channel" would push the 3-hint footer 2-4 px past the 240 px
+        // panel when focused; "Sort:Ch" is the shortest unambiguous form.
+        case SortMode::CHANNEL: sortLabel = "Sort:Ch";     break;
+        case SortMode::SSID:    sortLabel = "Sort:ABC";    break;
+        default:                sortLabel = "Sort:???";    break;
+    }
+    // Filter is a list-wide operation so it lives on the footer next to Sort,
+    // not in the per-AP action menu (which is unreachable when the filter
+    // hides every row).
+    const char* filterLabel;
+    switch (m_filterMode) {
+        case ScannerFilter::ALL:  filterLabel = "Filter:All";  break;
+        case ScannerFilter::HARD: filterLabel = "Filter:HARD"; break;
+        case ScannerFilter::VULN: filterLabel = "Filter:VULN"; break;
+        default:                  filterLabel = "Filter:???";  break;
     }
     footerHints_.setHints({
         {'R', "Rescan", true},
-        {'S', sortLabel, true}
+        {'S', sortLabel, true},
+        {'F', filterLabel, true}
     });
     footerHints_.render(canvas);
     
@@ -670,6 +774,62 @@ void ScannerScreen::drawHeader(Canvas& canvas) {
 
 // drawStatusBar removed - replaced by FooterHints component
 
+#ifdef ESP32
+namespace {
+
+// Tier chip layout on a 24-px row (ADR-0271 §3). The chip sits at the right
+// end of line 1. Width 28 px accommodates the 4-character labels at textSize
+// 1 (6 px/char = 24 px) plus 2 px padding each side; height 10 px keeps it
+// vertically centered within the 16 px available between the row top and
+// line 2. No per-theme reskin: chip colours are the semantic SUCCESS /
+// WARNING / ERROR / TEXT_SECONDARY tokens so they stay legible across
+// Cyberpunk, Terminal and Mono (slice-0275).
+constexpr int16_t kChipW = 28;
+constexpr int16_t kChipH = 10;
+constexpr int16_t kChipGap = 2;
+
+uint16_t tierChipFill(utils::PmfTier tier) {
+    switch (tier) {
+        case utils::PmfTier::HARD:    return theme::SUCCESS();
+        case utils::PmfTier::TRAN:    return theme::WARNING();
+        case utils::PmfTier::VULN:    return theme::ERROR();
+        case utils::PmfTier::OPEN:    return theme::TEXT_SECONDARY();
+        case utils::PmfTier::UNKNOWN: return theme::BG_PRIMARY();  // outlined only
+    }
+    return theme::TEXT_SECONDARY();
+}
+
+// Draw the 4-char tier chip right-aligned at (rightX, y). UNKNOWN is drawn as
+// an outlined rect with a thin "?" so an unexpected RSN shape is visible
+// without being mistaken for one of the four scored tiers.
+void drawTierChip(Canvas& canvas, int16_t rightX, int16_t y, utils::PmfTier tier) {
+    const int16_t x = rightX - kChipW;
+    const uint16_t fill = tierChipFill(tier);
+    if (tier == utils::PmfTier::UNKNOWN) {
+        canvas.drawRect(x, y, kChipW, kChipH, theme::TEXT_SECONDARY());
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(x + kChipW / 2 - 3, y + 2);
+        canvas.print("?");
+        return;
+    }
+    canvas.fillRect(x, y, kChipW, kChipH, fill);
+    // Ink-on-paper: BG_PRIMARY against the saturated HARD/TRAN/VULN fills has
+    // high contrast on every theme. OPEN's fill is TEXT_SECONDARY (grey): on
+    // the Mono theme BG_PRIMARY becomes grey-on-grey and the label disappears,
+    // so OPEN prints TEXT_PRIMARY instead.
+    canvas.setTextColor(tier == utils::PmfTier::OPEN ? theme::TEXT_PRIMARY()
+                                                    : theme::BG_PRIMARY());
+    canvas.setTextSize(1);
+    const char* label = utils::pmfTierLabel(tier);
+    const int16_t textPx = static_cast<int16_t>(strlen(label)) *
+                           static_cast<int16_t>(theme::FONT_CELL_WIDTH);
+    canvas.setCursor(x + (kChipW - textPx) / 2, y + 2);
+    canvas.print(label);
+}
+
+} // namespace
+#endif
+
 void ScannerScreen::drawNetworkEntry(Canvas& canvas, const NetworkInfo& net,
                                       int16_t y, bool selected) {
 #ifdef ESP32
@@ -677,6 +837,14 @@ void ScannerScreen::drawNetworkEntry(Canvas& canvas, const NetworkInfo& net,
     (void)selected;  // selection band is drawn by ScrollableList; rows are content-coloured
 
     drawSignalBars(canvas, 4, y + 4, net.rssi, theme::ACCENT());
+
+    // Tier chip at the right of line 1. The lock asterisk and the cyan P
+    // badge both retire into the chip (ADR-0271 §3): OPEN = grey, VULN = red,
+    // TRAN = yellow, HARD = green. SSID truncation threshold rises from 18
+    // to 28 chars because the chip is the only right-side element on line 1.
+    const int16_t chipRightX = screenWidth - 2;
+    const int16_t chipY = y + 2;
+    drawTierChip(canvas, chipRightX, chipY, net.pmfTier);
 
     canvas.setTextColor(theme::TEXT_PRIMARY());
     canvas.setTextSize(1);
@@ -686,73 +854,66 @@ void ScannerScreen::drawNetworkEntry(Canvas& canvas, const NetworkInfo& net,
         canvas.setTextColor(theme::TEXT_SECONDARY());
         canvas.print("<Hidden>");
     } else {
-        if (net.ssid.length() > 18) {
-            canvas.print(net.ssid.substr(0, 15).c_str());
+        constexpr size_t kSsidMaxChars = 28;
+        if (net.ssid.length() > kSsidMaxChars) {
+            canvas.print(net.ssid.substr(0, kSsidMaxChars - 3).c_str());
             canvas.print("...");
         } else {
             canvas.print(net.ssid.c_str());
         }
     }
-    
+
     canvas.setTextColor(theme::TEXT_SECONDARY());
     canvas.setCursor(24, y + 14);
 
-    char info[32];
-    snprintf(info, sizeof(info), "CH:%02d %s %ddBm", 
-             net.channel, net.getSecurityString(), net.rssi);
-    canvas.print(info);
-    
-    // Lock icon for encrypted
-    if (net.security != WiFiSecurity::OPEN) {
-        canvas.setCursor(screenWidth - 10, y + 8);
-        canvas.setTextColor(theme::WARNING());
-        canvas.print("*");
+    char info[48];
+    // Append MFPC/MFPR to the info line for RSN rows (issue #82): the chip
+    // encodes the tier, the digits give the raw bits a recon operator wants
+    // to cross-check against Wireshark. OPEN rows carry no RSN IE, so the
+    // digits would be meaningless there and we skip them.
+    if (net.pmfTier != utils::PmfTier::OPEN) {
+        snprintf(info, sizeof(info), "CH:%02d %s %ddBm PMF %d/%d",
+                 net.channel, net.getSecurityString(), net.rssi,
+                 net.pmfCapable ? 1 : 0, net.pmfRequired ? 1 : 0);
+    } else {
+        snprintf(info, sizeof(info), "CH:%02d %s %ddBm",
+                 net.channel, net.getSecurityString(), net.rssi);
     }
-    
-    // Capture indicators
-    int16_t badgeY = y + (ENTRY_HEIGHT - 8) / 2;
-    int indicatorX = screenWidth - 40;
-    
+    canvas.print(info);
+
+    // Capture-state badges on the right of line 2 (ADR-0271 §3 moved them
+    // down from line 1 because the tier chip now owns the right of line 1).
     if (!net.isHidden && !net.ssid.empty()) {
-        // Whitelisted - white W
-        if (SettingsManager::getInstance().isWhitelisted(net.bssid, net.ssid.c_str())) {
-            canvas.setCursor(indicatorX, badgeY);
-            canvas.setTextColor(theme::TEXT_PRIMARY());
-            canvas.print("W");
-            indicatorX += 8;
-        }
-        
-        // Saved password - green C
-        if (SettingsManager::getInstance().hasCredentialForSSID(net.ssid.c_str())) {
-            canvas.setCursor(indicatorX, badgeY);
-            canvas.setTextColor(theme::SUCCESS());
-            canvas.print("C");
-            indicatorX += 8;
-        }
-        
+        constexpr int16_t kBadgeStep = 8;
+        constexpr int16_t kBadgeRight = 2;
+        const int16_t badgeY = y + 14;
+
+        struct Badge { bool on; uint16_t color; char glyph; };
+        const auto& settings = SettingsManager::getInstance();
         const auto& registry = CaptureRegistry::getInstance();
-        // Handshake - orange H
-        if (registry.hasHandshake(net.ssid.c_str())) {
-            canvas.setCursor(indicatorX, badgeY);
-            canvas.setTextColor(theme::WARNING());
-            canvas.print("H");
-            indicatorX += 8;
-        }
-        // Sniffed credentials - orange S
-        if (registry.hasCredentials(net.ssid.c_str())) {
-            canvas.setCursor(indicatorX, badgeY);
-            canvas.setTextColor(theme::WARNING());
-            canvas.print("S");
-            indicatorX += 8;
-        }
-        // PMF required - advisory P in theme-stable INFO (cyan).
-        // ACCENT would reskin per theme (Cyberpunk accent is neon pink);
-        // W/C/H/S already use semantic status colours for the same reason.
-        // (ADR-0153 / slice-0154.)
-        if (net.pmfRequired) {
-            canvas.setCursor(indicatorX, badgeY);
-            canvas.setTextColor(theme::INFO());
-            canvas.print("P");
+        const Badge badges[] = {
+            {settings.isWhitelisted(net.bssid, net.ssid.c_str()),
+             theme::TEXT_PRIMARY(), 'W'},
+            {settings.hasCredentialForSSID(net.ssid.c_str()),
+             theme::SUCCESS(), 'C'},
+            {registry.hasHandshake(net.ssid.c_str()),
+             theme::WARNING(), 'H'},
+            {registry.hasCredentials(net.ssid.c_str()),
+             theme::WARNING(), 'S'},
+        };
+
+        // Right-align: count how many are on, then lay out left-to-right.
+        int onCount = 0;
+        for (const auto& b : badges) if (b.on) onCount++;
+        if (onCount > 0) {
+            int16_t x = screenWidth - kBadgeRight - onCount * kBadgeStep;
+            for (const auto& b : badges) {
+                if (!b.on) continue;
+                canvas.setCursor(x, badgeY);
+                canvas.setTextColor(b.color);
+                canvas.print(b.glyph);
+                x += kBadgeStep;
+            }
         }
     }
 #else

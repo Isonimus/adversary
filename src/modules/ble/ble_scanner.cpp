@@ -167,6 +167,17 @@ size_t BLEScanner::getDeviceCount() {
     return m_devices.size();
 }
 
+void BLEScanner::setPinnedAddress(const uint8_t addr[6]) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::memcpy(m_pinnedAddr, addr, 6);
+    m_hasPinnedAddr = true;
+}
+
+void BLEScanner::clearPinnedAddress() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_hasPinnedAddr = false;
+}
+
 namespace {
 
 // Copy the advertised device's service UUIDs into the passive-classifier slots
@@ -316,16 +327,29 @@ void BLEScanner::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
         if (m_devices.size() < MAX_DEVICES) {
             m_devices.push_back(info);
         } else {
-            // Replace oldest if full
+            // Replace oldest non-pinned (issue #87): the tracker pins its locked
+            // target via setPinnedAddress() so a silent-window gap can't let a
+            // flood of unknown advertisers evict it. With one pin and 50 slots,
+            // a non-pinned slot always exists.
             size_t oldestIdx = 0;
-            uint32_t oldestTime = m_devices[0].lastSeen;
-            for (size_t i = 1; i < m_devices.size(); ++i) {
-                if (m_devices[i].lastSeen < oldestTime) {
-                    oldestTime = m_devices[i].lastSeen;
+            uint32_t oldestTime = 0;
+            bool foundNonPinned = false;
+            for (size_t i = 0; i < m_devices.size(); ++i) {
+                if (m_hasPinnedAddr &&
+                    std::memcmp(m_devices[i].address.getNative(), m_pinnedAddr, 6) == 0) {
+                    continue;
+                }
+                if (!foundNonPinned || m_devices[i].lastSeen < oldestTime) {
                     oldestIdx = i;
+                    oldestTime = m_devices[i].lastSeen;
+                    foundNonPinned = true;
                 }
             }
-            m_devices[oldestIdx] = info;
+            if (foundNonPinned) {
+                m_devices[oldestIdx] = info;
+            }
+            // else: every slot pinned (shouldn't happen with one pin); drop the
+            // new advert rather than evict the pinned target.
         }
     }
 }

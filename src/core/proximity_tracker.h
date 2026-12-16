@@ -50,7 +50,7 @@ struct ProximityConfig {
 /**
  * @brief Balanced default (chosen 2026-10-26). Follows movement within ~1 s while damping
  *        per-sample jitter; close >= -55 dBm, far < -75 dBm; hold a lost target 3 s then
- *        drop at 15 s. Tunable on-device (slice-0129 follow-up).
+ *        drop at 60 s. Tunable on-device (slice-0129 follow-up).
  */
 constexpr ProximityConfig kDefaultProximityConfig = {
     /* needleAlpha   */ 0.35f,
@@ -61,7 +61,7 @@ constexpr ProximityConfig kDefaultProximityConfig = {
     /* floorDbm      */ -90,
     /* ceilDbm       */ -40,
     /* staleMs       */ 3000,
-    /* dropMs        */ 15000,
+    /* dropMs        */ 60000,
 };
 
 /// What the shell renders. Snapshot produced by ProximityTracker::evaluate.

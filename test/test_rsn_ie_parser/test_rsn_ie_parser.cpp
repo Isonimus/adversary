@@ -229,6 +229,127 @@ void test_null_arguments_return_false(void) {
     TEST_ASSERT_FALSE(parseRsnPmfBits(kWpa2NoPmf, sizeof(kWpa2NoPmf), &mfpc, nullptr));
 }
 
+// --- AKM mask coverage (slice-0275) ---
+// Each fixture adds an AKM list of a specific shape so parseRsnCapabilities
+// can be checked against the expected mask. The MFPC/MFPR fields are kept at
+// zero to keep the shapes small and focused on the AKM pathway.
+
+static const uint8_t kAkmPsk[] = {
+    0x30, 0x14,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,  // group CCMP
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,  // pairwise CCMP
+    0x01, 0x00,              // 1 AKM
+    0x00, 0x0F, 0xAC, 0x02,  // PSK
+    0x00, 0x00
+};
+
+static const uint8_t kAkmSae[] = {
+    0x30, 0x14,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x08,  // SAE
+    0x00, 0x00
+};
+
+static const uint8_t kAkm8021x[] = {
+    0x30, 0x14,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x01,  // 802.1X
+    0x00, 0x00
+};
+
+static const uint8_t kAkmTransitionPskSae[] = {
+    0x30, 0x18,              // Len = 24: AKM count=2 adds 4 bytes
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x02, 0x00,              // 2 AKMs
+    0x00, 0x0F, 0xAC, 0x02,  // PSK
+    0x00, 0x0F, 0xAC, 0x08,  // SAE
+    0x00, 0x00
+};
+
+static const uint8_t kAkmFtVariantsFoldToBase[] = {
+    0x30, 0x18,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x02, 0x00,              // 2 AKMs
+    0x00, 0x0F, 0xAC, 0x04,  // FT-PSK -> folds to AKM_PSK
+    0x00, 0x0F, 0xAC, 0x09,  // FT-SAE -> folds to AKM_SAE
+    0x00, 0x00
+};
+
+static const uint8_t kAkmUnknownOui[] = {
+    0x30, 0x14,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x0F, 0xAC, 0x04,
+    0x01, 0x00,
+    0x00, 0x11, 0x22, 0x02,  // vendor OUI; must NOT fold to AKM_PSK
+    0x00, 0x00
+};
+
+void test_akm_mask_psk(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kAkmPsk, sizeof(kAkmPsk), &caps));
+    TEST_ASSERT_EQUAL_UINT8(AKM_PSK, caps.akmMask);
+}
+
+void test_akm_mask_sae(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kAkmSae, sizeof(kAkmSae), &caps));
+    TEST_ASSERT_EQUAL_UINT8(AKM_SAE, caps.akmMask);
+}
+
+void test_akm_mask_8021x(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kAkm8021x, sizeof(kAkm8021x), &caps));
+    TEST_ASSERT_EQUAL_UINT8(AKM_8021X, caps.akmMask);
+}
+
+void test_akm_mask_transition_has_both(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kAkmTransitionPskSae,
+                                          sizeof(kAkmTransitionPskSae), &caps));
+    TEST_ASSERT_EQUAL_UINT8(AKM_PSK | AKM_SAE, caps.akmMask);
+}
+
+void test_akm_mask_ft_variants_fold_to_base(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kAkmFtVariantsFoldToBase,
+                                          sizeof(kAkmFtVariantsFoldToBase), &caps));
+    TEST_ASSERT_EQUAL_UINT8(AKM_PSK | AKM_SAE, caps.akmMask);
+}
+
+void test_akm_mask_unknown_oui_ignored(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kAkmUnknownOui,
+                                          sizeof(kAkmUnknownOui), &caps));
+    TEST_ASSERT_EQUAL_UINT8(0, caps.akmMask);
+}
+
+void test_capabilities_fills_pmf_and_mask(void) {
+    RsnCapabilities caps;
+    TEST_ASSERT_TRUE(parseRsnCapabilities(kWpa3SaeMfpr,
+                                          sizeof(kWpa3SaeMfpr), &caps));
+    TEST_ASSERT_TRUE(caps.mfpc);
+    TEST_ASSERT_TRUE(caps.mfpr);
+    TEST_ASSERT_EQUAL_UINT8(AKM_SAE, caps.akmMask);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_wpa2_no_pmf);
@@ -246,5 +367,12 @@ int main() {
     RUN_TEST(test_truncation_at_akm_suites);
     RUN_TEST(test_truncation_at_capabilities);
     RUN_TEST(test_null_arguments_return_false);
+    RUN_TEST(test_akm_mask_psk);
+    RUN_TEST(test_akm_mask_sae);
+    RUN_TEST(test_akm_mask_8021x);
+    RUN_TEST(test_akm_mask_transition_has_both);
+    RUN_TEST(test_akm_mask_ft_variants_fold_to_base);
+    RUN_TEST(test_akm_mask_unknown_oui_ignored);
+    RUN_TEST(test_capabilities_fills_pmf_and_mask);
     return UNITY_END();
 }

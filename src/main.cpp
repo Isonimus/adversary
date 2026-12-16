@@ -209,6 +209,18 @@ static void launchBleTracker(const adversary::EventData& evt) {
 }
 
 /**
+ * @brief Navigate to the AP Info screen for the AP chosen in the WiFi scanner.
+ *
+ * Handles WIFI_AP_INFO_SELECTED (slice-0275). Passive: a read-only detail view
+ * over a NetworkInfo snapshot that the scanner has already stashed via
+ * ApInfoScreen::setPendingNetwork; no state transition, no attack.
+ */
+static void launchApInfo(const adversary::EventData& /*evt*/) {
+    screenMgr.setReturnTarget(screenMgr.getActiveScreenId(), stateMachine.getState());
+    screenMgr.setActiveScreen(adversary::ScreenId::AP_INFO);
+}
+
+/**
  * @brief Navigate to the WiFi-AP proximity tracker for the AP chosen in the WiFi scanner.
  *
  * Handles WIFI_TRACK_TARGET_SELECTED (ADR-0130, slice-0131). Passive like launchBleTracker:
@@ -551,6 +563,11 @@ void setup() {
     adversary::EventBus::getInstance().subscribe(
         adversary::EventType::LAN_RECON_TARGET_SELECTED,
         [](const adversary::EventData& evt) { launchLanRecon(evt); });
+
+    // Route a WiFi scanner "Info" selection to the per-AP info screen (slice-0275).
+    adversary::EventBus::getInstance().subscribe(
+        adversary::EventType::WIFI_AP_INFO_SELECTED,
+        [](const adversary::EventData& evt) { launchApInfo(evt); });
 
     // Route a BLE scanner "Spoof Identity" selection to the identity spoofer. Previously a
     // dead no-op (factory screen unreachable via getScreen); now a queued target event.

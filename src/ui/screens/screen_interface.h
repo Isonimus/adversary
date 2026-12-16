@@ -56,7 +56,8 @@ enum class ScreenId : uint8_t {
     WHATS_NEW,
     LAN_RECON,
     LAN_HOST_DETAILS,
-    SESSIONS
+    SESSIONS,
+    AP_INFO
 };
 
 /**

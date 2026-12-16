@@ -1,5 +1,5 @@
 ---
-id: '0271'
+id: '0276'
 title: "Dashboard sessions view and events endpoint"
 type: slice
 status: accepted

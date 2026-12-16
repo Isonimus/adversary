@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <vector>
 
 #ifdef ESP32
 #include <M5GFX.h>
@@ -40,6 +41,20 @@ enum class SortMode : uint8_t {
     SIGNAL,
     CHANNEL,
     SSID
+};
+
+/**
+ * @brief Session-local filter over the scanner's row set (slice-0275).
+ *
+ * Cycled from the action menu's "Filter" entry. Reset to `ALL` on screen exit
+ * so the next engagement starts with everything visible; not persisted via
+ * SettingsManager because the filter is an engagement-time lens, not a
+ * preference.
+ */
+enum class ScannerFilter : uint8_t {
+    ALL,
+    HARD,
+    VULN
 };
 
 /**
@@ -84,6 +99,7 @@ public:
     void selectCurrent();
     void toggleScan();
     void cycleSortMode();
+    void cycleFilterMode();
     
     size_t getSelectedIndex() const { return static_cast<size_t>(m_list.selectedIndex()); }
     bool isActive() const { return m_active; }
@@ -102,12 +118,21 @@ private:
     void handleAction(char action);
     void launchLanReconForSelectedNetwork();
     void queueLanReconTarget(const char* password);
+    /// Populate `m_filteredIndices` with scanner-row indices that pass the
+    /// current `m_filterMode`. Cheap (~50 rows); called from both the render
+    /// path and from selectCurrent so the two always agree on the view.
+    void rebuildFilteredIndices();
     
     WiFiScanner& m_scanner;
     // Selection + scroll window for the network list (slice-0062). Item count is kept in sync
     // with the live scanner results; the renderer supplies the viewport each frame.
     ListScrollModel m_list;
+    // Index view into m_scanner.getNetworks() selected by m_filterMode. Rebuilt
+    // once per render; kept as a member so the input handler and the draw
+    // callback agree on which rows are visible (slice-0275).
+    std::vector<uint16_t> m_filteredIndices;
     SortMode m_sortMode;
+    ScannerFilter m_filterMode = ScannerFilter::ALL;
     bool m_active;
     bool m_shouldExit;
     bool m_scanning;

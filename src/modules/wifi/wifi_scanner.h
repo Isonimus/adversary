@@ -15,7 +15,9 @@
 #include <functional>
 
 #include "utils/passive_classifier.h"
+#include "utils/pmf_classifier.h"
 #include "utils/rogue_ap_classifier.h"
+#include "utils/rsn_ie_parser.h"
 
 namespace adversary {
 
@@ -56,6 +58,8 @@ struct NetworkInfo {
     bool isHidden;              ///< True if SSID is hidden
     bool pmfCapable = false;    ///< RSN Capabilities MFPC (bit 7). Advisory; MFPR is the actionable bit.
     bool pmfRequired = false;   ///< RSN Capabilities MFPR (bit 6). Suppresses deauth in autohunt (ADR-0153).
+    utils::RsnAkmMask akmMask = 0;  ///< AKM suite mask from the RSN IE (slice-0275). 0 when no RSN IE was parsed.
+    utils::PmfTier pmfTier = utils::PmfTier::OPEN;  ///< Classified deauth-resistance tier (ADR-0271). Derived at scan-complete.
     bool surveillance_ie = false;  ///< Flock vendor-IE sequence seen in beacon/probe-resp (slice-0195).
     uint32_t lastSeen;          ///< Timestamp when last seen (millis)
     BadgeVerdict badges;        ///< Passive-classifier verdict (ADR-0189); default NONE.
@@ -222,6 +226,18 @@ public:
                                     const uint8_t bssid[6],
                                     bool pmfCapable,
                                     bool pmfRequired);
+
+    /**
+     * @brief Merge a parsed RSN AKM mask into the matching row (slice-0275).
+     *
+     * Same no-op-on-miss semantics as @ref applyPmfBitsByBssid. The AKM bits
+     * are OR'd onto the row's existing mask because the beacon walk can see
+     * the same BSSID multiple times during the dwell; subsequent beacons must
+     * not clear bits an earlier beacon set.
+     */
+    static bool applyAkmMaskByBssid(std::vector<NetworkInfo>& list,
+                                    const uint8_t bssid[6],
+                                    utils::RsnAkmMask akmMask);
 
     /**
      * @brief Mark a row's `surveillance_ie` bit by BSSID match (slice-0195).
