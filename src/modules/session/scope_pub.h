@@ -115,7 +115,7 @@ constexpr const char* kReasonManualDeauthStart = "manual_deauth_start";
 constexpr const char* kReasonManualEvilTwinStart = "manual_evil_twin_start";
 constexpr const char* kReasonManualHandshakeStart = "manual_handshake_start";
 
-/// Configure the shared "TARGET OUT OF SCOPE" dialog with the house copy: severity
+/// Configure the shared "Out of scope" dialog with the house copy: severity
 /// Destructive (ADR-0258 Amendment 2026-12-14: safe-default No, matching the
 /// destructive-action muscle memory ADR-0085 built), the standard question, and
 /// four detail lines (SSID, BSSID, scope summary, audit note). Callers wire their
@@ -128,7 +128,10 @@ inline void configureScopeOverrideDialog(ui::ConfirmDialog& dialog,
                                          uint8_t /*channel*/,
                                          bool fixed_ssid = false) {
     dialog.setSeverity(ui::ConfirmDialog::Severity::Destructive);
-    dialog.setQuestion("TARGET OUT OF SCOPE. Proceed anyway?");
+    // Question is centered in a 200 px modal (240 px screen − 20 px margin × 2) at
+    // 6 px/glyph, so the cap is ~33 chars; the longer "TARGET OUT OF SCOPE." form
+    // overflowed. Target identity is carried by the SSID/BSSID detail lines below.
+    dialog.setQuestion("Out of scope. Proceed anyway?");
     dialog.clearDetails();
 
     char line[48];

@@ -1997,14 +1997,36 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
     canvas.printf("PMKID: %lu", pmkidsCaptured_);
     y += 12;
     
-    canvas.setTextColor(theme::TEXT_SECONDARY());
-    canvas.setCursor(4, y);
     // Live status line shows the total only: the per-reason counters stay as
     // members so the timeout-hint path and logs can consult them, but a dense
     // breakdown on the little screen on the go is noise, not signal.
     const uint32_t skippedTotal = skippedCaptured_ + skippedWhitelist_ +
-                                  skippedOpen_ + skippedBackoff_ + skippedPmf_;
-    canvas.printf("Networks: %lu | Skipped: %lu", networksScanned_, skippedTotal);
+                                  skippedOpen_ + skippedBackoff_ + skippedPmf_ +
+                                  skippedOutOfScope_;
+
+    // When a scope is loaded and the hunt is idle because every candidate was
+    // rejected by scope, the generic "Networks: N | Skipped: N" line reads as a
+    // silent idle. Flip the headline to a warning-coloured hint so the operator
+    // can see why nothing is advancing; keep the live counters on the second row
+    // so it is visibly still scanning, not frozen.
+    const bool scopeLoaded = scope::ScopeTable::instance().size() > 0;
+    const bool idleByScope = (autoState_ == AutoHuntState::IDLE_SCAN) &&
+                             scopeLoaded && skippedOutOfScope_ > 0 &&
+                             (skippedOutOfScope_ == skippedTotal);
+    if (idleByScope) {
+        canvas.setTextColor(theme::WARNING());
+        canvas.setCursor(4, y);
+        canvas.print("No in-scope targets");
+        y += 12;
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(4, y);
+        canvas.printf("Networks: %lu  Scope-skip: %lu",
+                      networksScanned_, skippedOutOfScope_);
+    } else {
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(4, y);
+        canvas.printf("Networks: %lu | Skipped: %lu", networksScanned_, skippedTotal);
+    }
 }
 
 
