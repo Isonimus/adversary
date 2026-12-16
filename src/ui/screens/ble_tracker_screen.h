@@ -53,6 +53,8 @@ private:
     std::string m_targetName; ///< Display name of the locked device.
     std::string m_targetMac;  ///< Canonical MAC string for display.
     bool m_haveTarget;
+    bool m_targetHasName;     ///< True iff m_targetName came from a real advertised name (not stand-in / MAC).
+    int m_lastRssi;           ///< RSSI of the last fed advert; the fallback re-latch key when no name.
     uint32_t m_lastFedSeen;   ///< lastSeen of the last advert fed, so each advert is fed once.
 
     bool m_active;
@@ -60,6 +62,8 @@ private:
     bool m_needsRedraw;
     bool m_isInitializing;
     bool m_scanStartFailed;   ///< NimBLE refused to start; show a visible error, don't sit on ACQUIRING.
+    bool m_rotated;           ///< A soft re-latch happened; briefly surface it so the operator reads the state.
+    uint32_t m_rotatedAt;     ///< millis() when the re-latch landed; the badge fades after ~3 s.
     int m_pendingInit;
     uint32_t m_lastPoll;
 };
