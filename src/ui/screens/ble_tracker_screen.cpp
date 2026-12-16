@@ -13,7 +13,6 @@
 #include "ui/components/status_bar.h"
 #include "modules/ble/ble_utils.h"
 #include "modules/system/system_manager.h"
-#include "utils/log.h"
 
 namespace adversary {
 
@@ -64,6 +63,7 @@ BleTrackerScreen::BleTrackerScreen()
     , m_shouldExit(false)
     , m_needsRedraw(true)
     , m_isInitializing(false)
+    , m_scanStartFailed(false)
     , m_pendingInit(0)
     , m_lastPoll(0) {
 }
@@ -88,6 +88,7 @@ void BleTrackerScreen::show() {
     m_shouldExit = false;
     m_needsRedraw = true;
     m_lastPoll = 0;
+    m_scanStartFailed = false;
 
     footerHints_.setHints({
         {'`', "Back", true}
@@ -101,6 +102,13 @@ void BleTrackerScreen::show() {
         SystemManager::getInstance().prepareForMemoryIntensiveTask(false);
     }
 
+    // Pin our locked target in the scanner's device list so the 50-slot eviction
+    // cannot replace it with the next unknown advertiser during the target's own
+    // silent window (issue #87).
+    if (m_haveTarget) {
+        m_scanner.setPinnedAddress(m_targetAddr);
+    }
+
     // Defer radio init to update() to flatten the call stack (WindowOverflow avoidance),
     // exactly as the scanner does.
     m_isInitializing = true;
@@ -110,6 +118,7 @@ void BleTrackerScreen::show() {
 void BleTrackerScreen::hide() {
     m_active = false;
     m_scanner.stopScan();
+    m_scanner.clearPinnedAddress();
     m_scanner.clearDevices();
     SystemManager::getInstance().restoreFromMemoryIntensiveTask();
 }
@@ -124,6 +133,12 @@ void BleTrackerScreen::update() {
             // Passive + continuous: required for a long single-target lock without the
             // unbounded heap growth active+continuous scans cause (ADR-0103).
             m_scanner.startScan(0, false);
+            // Fail-loud: if NimBLE refused to start, m_scanning stays false and the
+            // tracker would otherwise sit on ACQUIRING forever. render() reads this
+            // and surfaces a visible error state.
+            if (!m_scanner.isScanning()) {
+                m_scanStartFailed = true;
+            }
         }
         m_needsRedraw = true;
         return;
@@ -179,6 +194,14 @@ void BleTrackerScreen::render(Canvas& canvas) {
         canvas.setTextSize(1);
         canvas.setCursor(10, config::SCREEN_HEIGHT / 2);
         canvas.print("Initializing BLE...");
+    } else if (m_scanStartFailed) {
+        canvas.setTextColor(theme::ERROR());
+        canvas.setTextSize(1);
+        canvas.setCursor(10, config::SCREEN_HEIGHT / 2 - 6);
+        canvas.print("BLE scan failed to start");
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(10, config::SCREEN_HEIGHT / 2 + 8);
+        canvas.print("Back out and retry");
     } else {
         drawReading(canvas, reading);
     }
@@ -212,7 +235,11 @@ void BleTrackerScreen::drawReading(Canvas& canvas, const ProximityReading& readi
         return;
     }
 
-    const uint16_t band = dim ? theme::TEXT_DISABLED() : bandColor(reading.band);
+    // Dim colour for the Lost state: TEXT_DISABLED (~26% luminance) was unreadable
+    // outdoors; TEXT_SECONDARY stays legible in sunlight while still reading as
+    // "not live" against the live band colour.
+    const uint16_t dimInk = theme::TEXT_SECONDARY();
+    const uint16_t band = dim ? dimInk : bandColor(reading.band);
 
     // Band + dBm, prominent.
     canvas.setTextSize(2);
@@ -221,7 +248,7 @@ void BleTrackerScreen::drawReading(Canvas& canvas, const ProximityReading& readi
     canvas.print(bandLabel(reading.band));
     char dbm[12];
     snprintf(dbm, sizeof(dbm), "%d dBm", reading.smoothedRssi);
-    canvas.setTextColor(dim ? theme::TEXT_DISABLED() : theme::TEXT_PRIMARY());
+    canvas.setTextColor(dim ? dimInk : theme::TEXT_PRIMARY());
     canvas.setCursor(130, y + 2);
     canvas.setTextSize(1);
     canvas.print(dbm);
@@ -238,11 +265,21 @@ void BleTrackerScreen::drawReading(Canvas& canvas, const ProximityReading& readi
     }
     y += barH + 6;
 
-    // Direction of travel.
+    // Direction of travel + sample freshness. The trend text uses TEXT_PRIMARY so
+    // "GETTING CLOSER" never renders red when the band is FAR (colour-semantic
+    // honesty: band = how close, trend = direction). A compact age readout rides
+    // the right half so the operator sees at a glance that the stream is live;
+    // its absence masked issue #87.
     if (live) {
-        canvas.setTextColor(band);
+        canvas.setTextColor(theme::TEXT_PRIMARY());
         canvas.setCursor(10, y);
         canvas.print(trendLabel(reading.trend));
+        char age[16];
+        snprintf(age, sizeof(age), "%lus ago",
+                 (unsigned long)(reading.ageMs / 1000));
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(160, y);
+        canvas.print(age);
     } else if (dim) {
         char lostMsg[32];
         snprintf(lostMsg, sizeof(lostMsg), "No signal for %lus",
@@ -250,6 +287,18 @@ void BleTrackerScreen::drawReading(Canvas& canvas, const ProximityReading& readi
         canvas.setTextColor(theme::WARNING());
         canvas.setCursor(10, y);
         canvas.print(lostMsg);
+        // Silence past ~5s on a locked MAC on a modern phone is almost always the
+        // address rotating (iOS RPA / Android), not the device leaving. Field
+        // diagnosis 2026-12-16: pinned slot kept matching but lastSeen never
+        // advanced because fresh adverts arrived under new random MACs. The soft
+        // re-latch by name/RSSI is deferred (LEDGER); this hint keeps the Lost
+        // state honest in the meantime.
+        if (reading.ageMs >= 5000) {
+            canvas.setTextColor(theme::TEXT_SECONDARY());
+            canvas.setCursor(10, y + 11);
+            canvas.print("Device may have rotated MAC");
+            y += 11;
+        }
     }
     y += 14;
 
@@ -269,7 +318,11 @@ bool BleTrackerScreen::handleInput(char key) {
     }
 
     switch (key) {
-        case '`':  // ESC: back to the BLE scanner (breadcrumb set at launch).
+        case '`':
+        case 27:   // ESC: both the Cardputer's backtick and a real ESC byte return
+                   // to the BLE scanner (breadcrumb set at launch). The house rule
+                   // is to wire both; backtick alone leaves USB-HID / terminal ESC
+                   // paths silently stuck.
             m_shouldExit = true;
             return true;
     }

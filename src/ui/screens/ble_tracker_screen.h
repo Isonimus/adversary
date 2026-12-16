@@ -59,6 +59,7 @@ private:
     bool m_shouldExit;
     bool m_needsRedraw;
     bool m_isInitializing;
+    bool m_scanStartFailed;   ///< NimBLE refused to start; show a visible error, don't sit on ACQUIRING.
     int m_pendingInit;
     uint32_t m_lastPoll;
 };

@@ -127,6 +127,21 @@ public:
      */
     size_t getDeviceCount();
 
+    /**
+     * @brief Mark an address as pinned so the eviction loop in onResult() will
+     *        never replace that slot when the list is full. BleTrackerScreen
+     *        sets this to its locked target on show() and clears on hide().
+     *
+     * Rationale (issue #87): in a BLE-dense environment (phones, earbuds,
+     * tags, randomised MACs), the 50-slot list fills in seconds. The locked
+     * target's own silent window of 1-2 s makes it the oldest-lastSeen entry;
+     * without a pin, the eviction loop replaces it with the next unknown
+     * advertiser, and the tracker's memcmp-poll then finds nothing and
+     * flips to Lost at the 3 s staleMs mark on every device.
+     */
+    void setPinnedAddress(const uint8_t addr[6]);
+    void clearPinnedAddress();
+
     // NimBLE callback implementation
     void onResult(NimBLEAdvertisedDevice* advertisedDevice) override;
 
@@ -144,6 +159,11 @@ private:
     mutable std::mutex m_mutex;
     bool m_scanning;
     uint32_t m_scanStartTime;
+
+    // Eviction pin (issue #87). Guarded by m_mutex; written only via
+    // set/clearPinnedAddress(), read only by onResult()'s eviction path.
+    bool m_hasPinnedAddr = false;
+    uint8_t m_pinnedAddr[6] = {};
 
     // Carries names across NimBLE's forgetful setMaxResults(0) mode, so devices
     // that advertise their name in a scan-response packet don't stick on
