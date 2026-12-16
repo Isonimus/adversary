@@ -10,6 +10,8 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <string>
+#include <vector>
 
 namespace adversary {
 
@@ -54,6 +56,18 @@ public:
      */
     bool hasApiKey() const;
 
+    /**
+     * @brief Invalidate the in-memory sidecar cache.
+     *
+     * getStatus() is called once per visible row every render frame; a cold
+     * implementation that stats SD per call turned Captures-list scrolling
+     * sluggish in the WARDRIVING tab on a populated card. The cache is a
+     * single SD walk cached in RAM; this call marks it stale so the next
+     * getStatus() rebuilds it. Call it from the Captures screen on entry
+     * and after a successful upload.
+     */
+    void invalidateCache();
+
 private:
     WigleService() = default;
     ~WigleService() = default;
@@ -73,6 +87,16 @@ private:
     static constexpr const char* WIGLE_HOST = "api.wigle.net";
     static constexpr int WIGLE_PORT = 443;
     static constexpr const char* WIGLE_UPLOAD_PATH = "/api/v2/file/upload";
+
+    // Lazily populated set of CSV filenames with a matching .wigle sidecar on
+    // SD. Rebuilt on the first getStatus() call after invalidateCache() or at
+    // startup; stays in RAM for subsequent lookups. Bounded by the number of
+    // wardriving CSVs the operator has retained; a fully-used card is still
+    // tens of entries, not thousands.
+    mutable std::vector<std::string> m_uploadedCache;
+    mutable bool m_cacheValid = false;
+
+    void rebuildCache() const;
 };
 
 } // namespace adversary

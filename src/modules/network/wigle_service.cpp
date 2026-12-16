@@ -69,13 +69,64 @@ bool WigleService::createSidecar(const char* filename) {
 #endif
 }
 
+void WigleService::rebuildCache() const {
+#if defined(ESP32)
+    m_uploadedCache.clear();
+    File dir = SD.open(wardriving::WARDRIVING_DIR);
+    if (!dir || !dir.isDirectory()) {
+        m_cacheValid = true;  // empty cache is a valid state
+        if (dir) dir.close();
+        return;
+    }
+    m_uploadedCache.reserve(16);
+    while (File entry = dir.openNextFile()) {
+        if (!entry.isDirectory()) {
+            const char* name = entry.name();
+            // entry.name() may be a basename or full path depending on core
+            // version; take the trailing component defensively.
+            const char* slash = std::strrchr(name, '/');
+            const char* base = slash ? slash + 1 : name;
+            const size_t n = std::strlen(base);
+            if (n > 6 && std::strcmp(base + n - 6, ".wigle") == 0) {
+                m_uploadedCache.emplace_back(base, n - 6);
+            }
+        }
+        entry.close();
+    }
+    dir.close();
+    m_uploadedCache.shrink_to_fit();
+    m_cacheValid = true;
+#else
+    m_cacheValid = true;  // native build: empty cache, matches legacy getStatus
+#endif
+}
+
+void WigleService::invalidateCache() {
+    m_cacheValid = false;
+}
+
 WigleStatus WigleService::getStatus(const char* filename) const {
-#if defined(ESP32) || defined(UNIT_TEST)
     if (!filename) return WigleStatus::NOT_UPLOADED;
-    
+#if defined(ESP32)
+    if (!m_cacheValid) rebuildCache();
+
+    // The cache stores the CSV base-name without the .csv extension, matching
+    // the sidecar naming the writer uses. Strip the caller's extension before
+    // lookup so this is agnostic to how the display layer formats the row.
+    const char* dot = std::strrchr(filename, '.');
+    const size_t baseLen = dot ? static_cast<size_t>(dot - filename) : std::strlen(filename);
+
+    for (const std::string& entry : m_uploadedCache) {
+        if (entry.size() == baseLen && std::memcmp(entry.data(), filename, baseLen) == 0) {
+            return WigleStatus::UPLOADED;
+        }
+    }
+    return WigleStatus::NOT_UPLOADED;
+#elif defined(UNIT_TEST)
+    // The native mock SD lacks openNextFile; fall back to the pre-cache path
+    // so the host-side test still exercises "sidecar present -> UPLOADED".
     char sidecarPath[128];
     getSidecarPath(filename, sidecarPath, sizeof(sidecarPath));
-    
     return SD.exists(sidecarPath) ? WigleStatus::UPLOADED : WigleStatus::NOT_UPLOADED;
 #else
     (void)filename;
@@ -266,6 +317,7 @@ bool WigleService::uploadCSV(const char* filepath) {
 
     if (http200 && success) {
         createSidecar(filename);
+        invalidateCache();  // next getStatus() will see the new sidecar
         WiFiConnection::getInstance().disconnect();
         showSuccessToast("Uploaded to WiGLE!");
         return true;

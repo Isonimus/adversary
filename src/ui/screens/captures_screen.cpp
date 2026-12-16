@@ -121,6 +121,11 @@ void CapturesScreen::show() {
     screenState_ = CapturesScreenState::CATEGORY_SELECT;
     categorySelection_ = 0;
     confirmDialog_.hide();
+    // WiGLE sidecar cache stays valid across upload cycles but is stale after
+    // a wardriving session wrote new CSVs since we last entered: invalidate
+    // here so the next row-status read re-walks SD once, instead of per-row
+    // per-frame as before.
+    WigleService::getInstance().invalidateCache();
     init();
 }
 
