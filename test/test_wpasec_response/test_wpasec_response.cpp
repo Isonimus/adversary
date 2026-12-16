@@ -98,6 +98,59 @@ void test_unrecognised_nullptr(void) {
                       static_cast<int>(wpaSecClassifyResponse(nullptr, 0)));
 }
 
+// --- hcxpcapngtool 6.x "summary capture file" block ------------------------
+// Observed on-device 2026-12-16 against wpa-sec.stanev.org:443: the server
+// echoes the hcxpcapngtool summary verbatim. The 6.3.5 output uses
+// "EAPOL pairs (total).....: N" rather than the legacy "N EAPOL pairs written",
+// so the legacy markers alone would misclassify every post-6.x response as
+// UnrecognisedServerError.
+
+static const char kSummaryTwoPairs[] =
+    "hcxpcapngtool 6.3.5-82-g1f0025b reading from phpqsmqhlt2v8h20FroDCM\n"
+    "summary capture file\n"
+    "--------------------\n"
+    "EAPOL pairs (total)......................: 2\n"
+    "EAPOL pairs (best).......................: 1\n";
+
+static const char kSummaryZeroPairs[] =
+    "hcxpcapngtool 6.3.5 reading from foo\n"
+    "summary capture file\n"
+    "--------------------\n"
+    "EAPOL pairs (total)......................: 0\n";
+
+static const char kSummaryTruncatedAtTotal[] =
+    "hcxpcapngtool 6.3.5 reading from foo\n"
+    "summary capture file\n"
+    "EAPOL pairs (total).......";  // buffer cut mid-line before the ':'
+
+void test_summary_hcxpcapngtool_two_pairs_is_uploaded(void) {
+    TEST_ASSERT_EQUAL(static_cast<int>(WpaSecVerdict::UploadedNew),
+                      static_cast<int>(classify(kSummaryTwoPairs)));
+}
+
+void test_summary_hcxpcapngtool_zero_pairs_is_invalid(void) {
+    TEST_ASSERT_EQUAL(static_cast<int>(WpaSecVerdict::InvalidNoHandshakes),
+                      static_cast<int>(classify(kSummaryZeroPairs)));
+}
+
+void test_summary_truncated_before_colon_falls_through(void) {
+    // No parseable number yet: the response is unrecognised and the caller
+    // retries, which is the fail-loud behaviour we want.
+    TEST_ASSERT_EQUAL(static_cast<int>(WpaSecVerdict::UnrecognisedServerError),
+                      static_cast<int>(classify(kSummaryTruncatedAtTotal)));
+}
+
+void test_summary_zero_pairs_does_not_lose_to_pmkid(void) {
+    // A PMKID-only accept emits its own marker; a summary with zero EAPOL
+    // pairs plus the PMKID marker must still be UploadedPmkidOnly (the
+    // ordering rule: the explicit PMKID accept wins over the zero-pair count).
+    const char body[] =
+        "EAPOL pairs (total).....: 0\n"
+        "PMKID written to 22000 hash file";
+    TEST_ASSERT_EQUAL(static_cast<int>(WpaSecVerdict::UploadedPmkidOnly),
+                      static_cast<int>(classify(body)));
+}
+
 // --- Length bound -----------------------------------------------------------
 
 void test_len_bound_prevents_match_past_end(void) {
@@ -122,6 +175,10 @@ int main() {
     RUN_TEST(test_unrecognised_html_server_error);
     RUN_TEST(test_unrecognised_empty_body);
     RUN_TEST(test_unrecognised_nullptr);
+    RUN_TEST(test_summary_hcxpcapngtool_two_pairs_is_uploaded);
+    RUN_TEST(test_summary_hcxpcapngtool_zero_pairs_is_invalid);
+    RUN_TEST(test_summary_truncated_before_colon_falls_through);
+    RUN_TEST(test_summary_zero_pairs_does_not_lose_to_pmkid);
     RUN_TEST(test_len_bound_prevents_match_past_end);
     return UNITY_END();
 }

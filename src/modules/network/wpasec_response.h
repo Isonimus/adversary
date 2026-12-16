@@ -16,8 +16,8 @@ namespace adversary {
 
 enum class WpaSecVerdict {
     Duplicate,                // "already in database"
-    InvalidNoHandshakes,      // "No valid handshakes" / "0 EAPOL pairs written"
-    UploadedNew,              // "Uploaded" / "EAPOL pairs written"
+    InvalidNoHandshakes,      // "No valid handshakes" / "0 EAPOL pairs written" / hcxpcapngtool summary with "EAPOL pairs (total)....: 0"
+    UploadedNew,              // "Uploaded" / "EAPOL pairs written" / hcxpcapngtool summary with "EAPOL pairs (total)....: N" (N>=1)
     UploadedPmkidOnly,        // "PMKID written to 22000 hash file" (and none of the above)
     UnrecognisedServerError,  // no known marker matched
 };
