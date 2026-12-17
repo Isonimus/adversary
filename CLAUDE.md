@@ -7,7 +7,7 @@
 ## 🎯 Project Identity
 
 **Name**: The Adversary  
-**Type**: Red-team wireless pentesting firmware  
+**Type**: Red-team pentesting firmware (WiFi, BLE, RFID, Sub-GHz / 2.4 GHz, IR, HID)  
 **Targets**: M5Stack Cardputer (ESP32-S3), M5StickC Plus2 (ESP32-PICO-D4)  
 **Framework**: PlatformIO with Arduino framework  
 **Language**: C++ (C++17 standard)

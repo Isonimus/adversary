@@ -2,8 +2,8 @@
 
 ## What counts as a security issue here
 
-The Adversary is **offensive security tooling** — red-team wireless pentesting firmware.
-Its WiFi, BLE, RF, and HID attack capabilities are the intended function, **not**
+The Adversary is **offensive security tooling** — red-team pentesting firmware.
+Its WiFi, BLE, RF, RFID, IR, and HID attack capabilities are the intended function, **not**
 vulnerabilities. All use is governed by the [DISCLAIMER](DISCLAIMER.md): authorized
 testing, education, and research only.
 

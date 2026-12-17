@@ -5,7 +5,7 @@
 <h1 align="center">The Adversary</h1>
 
 <p align="center">
-  <strong>Advanced WiFi Security Testing Tool</strong>
+  <strong>Advanced Wireless Security Testing Tool</strong>
 </p>
 
 <p align="center">
@@ -47,8 +47,9 @@ Adversary is for **educational and research purposes only.** Unauthorized access
 
 The main menu is a carousel: **Wireless**, **BLE**, **Infrared**, **RFID**, **HID**,
 and **Radio** (Sub-GHz / 2.4 GHz, shown when a supported radio cap is attached), plus
-**Storage** (read-only SD overview), **Modules** (live peripheral inventory + hot-swap
-re-scan), **Server** (dashboard), **Settings**, and **About**.
+**Sessions** (engagement recorder + scope CSV), **Storage** (read-only SD overview),
+**Modules** (live peripheral inventory + hot-swap re-scan), **Server** (dashboard),
+**Settings**, and **About**.
 
 <table>
   <tr>
@@ -84,7 +85,7 @@ re-scan), **Server** (dashboard), **Settings**, and **About**.
 </table>
 
 ### Wireless (WiFi)
-- **Scanner** - Discover networks with security type, signal strength, and channel info; context action menu per network.
+- **Scanner** - Discover networks with security type, signal strength, and channel info, plus a per-AP **PMF tier chip** (OPEN / WPA2 / WPA2+PMF-opt / WPA2+PMF-req / WPA3) and a filter chip to narrow by tier; context action menu per network, and a per-AP **Info screen** with the full RSN element breakdown and cipher-suite list.
 - **AP Proximity Tracker** - Hunt an access point by beacon signal strength: a live meter with a closer/farther direction (labelled signal, not distance), launched from the scanner, working on hidden or idle APs.
 - **Packet Sniffer** - Raw 802.11 frame capture with channel hopping and filtering.
 - **Handshake Capture** - WPA/WPA2/WPA3 handshake acquisition (4-way, PMKID, partial EAPOL) in three modes: Manual, Auto Hunt (autonomous multi-target hunting + whitelist, with a Deauth / PMKID / Both capture strategy), and Clientless PMKID (solicits a PMKID directly from an AP that has no connected clients).
@@ -136,6 +137,15 @@ Requires a supported top-header radio cap (the CC1101+NRF24 multi-radio cap, or 
 ### Modules
 - **Module inventory & hot-swap re-scan** - A live view of which peripherals are attached right now (Sub-GHz/2.4 GHz cap, RFID reader, GPS) with a **Re-scan** action, so a module seated after boot is detected without a reboot — its greyed-out menu tile un-greys as soon as the re-scan finds it. Also surfaces the cap-detection override. Seat the module while the radio bus is idle, then Re-scan.
 
+### Engagement Sessions (new in v0.14.0)
+- **Session Recorder** - Every operator action and module event (attacks, handshake captures, karma hits, evil-twin creds, RFID reads) lands in a per-day NDJSON journal at `/adversary/sessions/<id>/` with a `meta.json` index and a per-day size cap. A **REC** indicator on the status bar signals when recording is on.
+- **Scope CSV** - Load a wizard-pickable CSV of in-scope BSSIDs / SSIDs / channels / vendors at session start. In-scope actions proceed; out-of-scope actions show a Destructive **scope-override** prompt (deauth, evil twin, handshake manual) and log the override either way, so the engagement record stays honest.
+- **Reboot auto-resume** - A crash or power-cycle mid-engagement offers a two-in-ten prompt to resume the session into the same journal rather than silently starting a fresh one.
+- **Capture manifest cascade** - A `session_tag` field cascades session identity onto every pcap / `.hc22000` / credential record written during the session, so a later forensic read can trace a capture back to the engagement that produced it.
+- **Dashboard sessions view** - Off-device review of session metadata and the full NDJSON event stream, served from the firmware's web dashboard.
+
+An operator-onboarding CSV template is at [docs/templates/scope-example.csv](docs/templates/scope-example.csv).
+
 ### Cloud Cracking & Sync
 - **WPA-SEC** - Upload `.pcap` handshakes for cloud cracking; status tracking (uploaded/cracked) per capture.
 - **pwncrack.org** - Second cracking service, consumes the `.hc22000` (`.22000`) files handshake capture already writes.
@@ -143,7 +153,7 @@ Requires a supported top-header radio cap (the CC1101+NRF24 multi-radio cap, or 
 - All uploads go over a certificate-validated TLS connection (Mozilla root-CA bundle, no `setInsecure()`), heap-paced to avoid OOM on large uploads.
 
 ### Server / Dashboard Mode
-- Serves a web dashboard, baked into the firmware image, for browser-based review of captures and status. The device's access point is WPA2-protected with an auto-generated per-device key (shown on the Server screen, overridable in Settings), and the dashboard gates access with a form-based session login (enabled by default; set a password on-device under Settings &rarr; Dashboard before first use).
+- Serves a web dashboard, baked into the firmware image, for browser-based review of captures, **engagement sessions and their NDJSON event streams** (new in v0.14.0), and status. The device's access point is WPA2-protected with an auto-generated per-device key (shown on the Server screen, overridable in Settings), and the dashboard gates access with a form-based session login (enabled by default; set a password on-device under Settings &rarr; Dashboard before first use).
 
 <p align="center">
   <a href="docs/screenshots/dashboard-1.png"><img src="docs/screenshots/dashboard-1.png" alt="Web dashboard — system configuration" width="240"></a>
@@ -166,10 +176,11 @@ a guide, not a guarantee:
 **Stable — field-tested**
 Scanner · Packet Sniffer · Handshake Capture (4-way / PMKID / EAPOL) + Auto Hunt · Deauth ·
 Evil Twin + captive portal + Traffic Proxy · Karma · Beacon Spam / Probe Flood · Wardriving +
-WiGLE · Captures Browser · Cloud sync (WPA-SEC / pwncrack) · Web Dashboard · BadUSB · BadBLE
-(HID keyboard / mouse / gamepad + DuckyScript) · BLE Identity Spoof · Mouse Jiggler · IR
-TV-B-Gone · IR Record & Replay · BLE Scanner · Apple/BLE Spam · RFID Audit · RFID Write /
-Clone · AP / BLE Proximity Trackers · Evil Twin client deauth / block.
+WiGLE · Captures Browser · Cloud sync (WPA-SEC / pwncrack) · Web Dashboard · **Engagement
+Sessions** (recorder + scope CSV + override) · BadUSB · BadBLE (HID keyboard / mouse /
+gamepad + DuckyScript) · BLE Identity Spoof · Mouse Jiggler · IR TV-B-Gone · IR Record &
+Replay · BLE Scanner · Apple/BLE Spam · RFID Audit · RFID Write / Clone · AP / BLE
+Proximity Trackers · Evil Twin client deauth / block.
 
 **Experimental — works, but hardware verification is still in progress**
 Sub-GHz OOK replay (transmit) · Sub-GHz FSK capture/replay · Sub-GHz Jamming · 2.4 GHz Spectrum
@@ -184,13 +195,16 @@ The Adversary is a newer, deliberately-engineered entrant in a category led by *
 honesty, and Cardputer-native polish**.
 
 **Reasons to choose it**
+- **Engagement sessions with scope + NDJSON journal** — load a scope CSV at session start, every
+  operator action and module event lands in a per-day NDJSON journal, out-of-scope actions prompt
+  for a logged Destructive override. No other ESP32 pentest firmware ships an engagement recorder.
 - **Sub-GHz FSK, not just OOK** — demodulated 2-FSK/GFSK/MSK capture for constant-amplitude
   remotes the OOK envelope-slicer can't see, plus a modulation-independent band sweep.
 - **Multi-service cloud cracking** — one **"Sync all new"** pushes every not-yet-synced handshake
   to WPA-SEC *and* pwncrack in a single action, with per-service status per capture.
 - **Uploads you can trust** — all cloud traffic goes over certificate-validated TLS with an
   embedded Mozilla root-CA bundle (no `setInsecure()`).
-- **Built like production software** — 770+ host-native unit tests, architecture decision records,
+- **Built like production software** — 1,700+ host-native unit tests, architecture decision records,
   a 3-target CI matrix, and reproducible pinned builds. The engineering is the differentiator.
 - **MIT licensed** — friendlier for downstream and commercial reuse than AGPL alternatives.
 
@@ -420,6 +434,9 @@ Main Carousel
 │   ├── BadUSB (HID)       - USB keystroke injection (Cardputer only)
 │   └── Mouse Jiggler      - Anti-idle-lock mouse movement (Cardputer only)
 ├── Radio                  - Sub-GHz OOK capture/replay + 2.4 GHz analyzer (requires multi-radio cap)
+├── Sessions               - Engagement recorder + scope CSV wizard (new in v0.14.0)
+├── Storage                - Read-only SD overview (per-folder breakdown)
+├── Modules                - Live peripheral inventory + hot-swap re-scan
 ├── Server                 - Web dashboard (served from firmware flash)
 ├── Settings               - Configuration options
 └── About
@@ -535,6 +552,10 @@ capture, per service) shows as colored dots in the Captures screen.
 │   │   └── *.pcap                - Raw packet captures
 │   └── credentials/
 │       └── *.json                - Evil Twin credentials
+├── sessions/
+│   └── <id>/
+│       ├── meta.json              - Engagement session index (title, scope, timestamps)
+│       └── events-YYYY-MM-DD.ndjson - Per-day event journal (rotated, soft-capped)
 ├── screenshots/
 │   └── shot_NNN.bmp              - Screen captures (Fn + S)
 └── logs/

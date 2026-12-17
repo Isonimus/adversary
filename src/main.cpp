@@ -2,7 +2,8 @@
  * @file main.cpp
  * @brief The Adversary - Main entry point
  * 
- * Red-team wireless pentesting tool for M5Stack Cardputer/M5StickC Plus2
+ * Red-team pentesting firmware for M5Stack Cardputer / M5StickC Plus2
+ * (WiFi, BLE, RFID, Sub-GHz / 2.4 GHz, IR, HID)
  */
 
 #include <Arduino.h>
