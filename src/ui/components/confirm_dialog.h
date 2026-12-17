@@ -50,6 +50,13 @@ public:
         ++detailCount_;
     }
 
+    /// Test accessors (details_ / detailCount_ are otherwise private; the shared
+    /// scope-override helper's output is asserted through these in test_scope_pub).
+    int detailCount() const { return detailCount_; }
+    const char* detailAt(int i) const {
+        return (i >= 0 && i < detailCount_) ? details_[i] : "";
+    }
+
     void setOnConfirm(std::function<void()> callback) { onConfirm_ = callback; }
     void setOnCancel(std::function<void()> callback) { onCancel_ = callback; }
 
@@ -91,7 +98,7 @@ private:
     static constexpr int CONFIRM_INDEX = 1;
     static constexpr size_t QUESTION_MAX = 48;
     static constexpr size_t DETAIL_TEXT_MAX = 40;
-    static constexpr int DETAIL_MAX_LINES = 3;
+    static constexpr int DETAIL_MAX_LINES = 4;
 
     static void copyText(char* dst, const char* src, size_t cap) {
         if (!src) { dst[0] = '\0'; return; }

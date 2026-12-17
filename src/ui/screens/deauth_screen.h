@@ -17,6 +17,7 @@
 #include "../components/footer_hints.h"
 #include "../components/list_scroll_model.h"
 #include "../components/scrollable_list.h"
+#include "../components/confirm_dialog.h"
 #include "screen_interface.h"
 
 namespace adversary {
@@ -92,8 +93,14 @@ private:
     // value row, '/' and '<'/'>' all route through here so ENTER and '/' stay identical.
     void handleEdit(int delta);
     void handleBack();
+    // slice-0259: scope-gate the start path. Evaluates ScopeTable; if the target is in
+    // scope (or scope is empty), calls startAttack() inline; otherwise shows the
+    // scope-override ConfirmDialog, and on operator accept publishes SCOPE_OVERRIDE +
+    // starts the attack.
+    void handleStartRequest();
     void startAttack();
     void stopAttack();
+    void drawScopeOverride(Canvas& canvas);
     
     bool visible_;
     bool initialized_;
@@ -124,6 +131,7 @@ private:
     
     // UI Components
     ui::FooterHints footerHints_;
+    ui::ConfirmDialog scopeOverrideDialog_;  // slice-0259: out-of-scope prompt (ADR-0258)
     
     // Double buffer canvas
     M5Canvas* canvas_;

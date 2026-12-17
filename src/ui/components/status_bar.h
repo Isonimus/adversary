@@ -17,6 +17,7 @@
 #include "../../hal/expansion/expansion_cap.h"
 #include "../../modules/gps/gps_manager.h"
 #include "../../hal/rfid/rfid_manager.h"
+#include "../../modules/session/session_status.h"
 #include "../../modules/storage/settings_manager.h"
 #include <WiFi.h>
 
@@ -309,6 +310,42 @@ private:
     }
 
     /**
+     * @brief Render REC indicator (red dot) while a session is recording
+     * @return X position after rendering (left edge of indicator, minus BADGE_GAP)
+     *
+     * The red is theme::ERROR() (status::ERROR, RGB565 0xF800) and is constant
+     * across every ThemePreset: a Matrix-green or Pip-Boy operator still sees a
+     * red REC dot, because the dot's job is to be the one unambiguous "you are
+     * being recorded" signal, not a styled element (ADR-0246 decision 2).
+     *
+     * The dot is static, not blinking. StatusBar::render is driven by per-screen
+     * `needsRedraw_` flags, not a continuous frame loop: a blink implemented in
+     * this renderer would miss screens that only redraw on input (the dot would
+     * freeze on whatever phase the last redraw caught). Forcing periodic
+     * repaints on every screen every 500 ms to serve the blink would be
+     * invasive and flickery for marginal signal gain. A static red dot is more
+     * legible anyway; the blink is deferred to a follower slice if operators
+     * report that a steady dot is easy to miss.
+     */
+    template<typename Display>
+    static int16_t renderRECIndicator(Display& display, int16_t rightEdge) {
+#ifdef ESP32
+        if (!session::isSessionRecording()) return rightEdge;
+
+        constexpr int16_t dotSize = 4;
+        int16_t x = rightEdge - dotSize;
+        int16_t y = (STATUS_BAR_HEIGHT - dotSize) / 2;
+
+        display.fillRect(x, y, dotSize, dotSize, theme::ERROR());
+
+        return x - BADGE_GAP;
+#else
+        (void)display;
+        return rightEdge;
+#endif
+    }
+
+    /**
      * @brief Render SD card status badge
      * @return X position after rendering (left edge of badge)
      */
@@ -367,6 +404,7 @@ public:
         xPos = renderRFIDStatus(display, xPos);
         xPos = renderCapStatus(display, xPos);
         xPos = renderHeapBadge(display, xPos);
+        xPos = renderRECIndicator(display, xPos);
         
         // Custom center content, right-anchored to xPos - 8 and clipped
         // so it never bleeds into the title on the left. The title stays

@@ -262,6 +262,59 @@ public:
         return ok;
     }
 
+    /**
+     * @brief Null the `session_tag` field on every record whose tag matches `id`.
+     *
+     * Opens the manifest once for read+update; walks all slots; for any ACTIVE
+     * record whose `flags2 & RF2_HAS_SESSION_TAG` is set and whose `session_tag`
+     * equals `id`, clears the tag + flag and rewrites the 256-byte slot in place.
+     * The tag lives post-CRC, but we re-seal on write anyway so the writeAt
+     * invariant holds. @return number of rows cleared; -1 on I/O failure.
+     *
+     * @invariant (slice-0267 item 6) No concurrent `append` / `writeAt` is in
+     * flight for the session whose id is being cleared. `SessionStore::deleteSession`
+     * provides this by firing `onEnded_` before `onDeleted_`: the active session
+     * is cleared first, so no capture emitter can stamp the id into a new slot
+     * while this walk runs. A future off-main-task capture path (not planned
+     * today) would need a mutex here plus matching guards on append/writeAt.
+     *
+     * (slice-0267 item 5) Rows whose RF2_HAS_SESSION_TAG bit is set but whose
+     * tag bytes are malformed (torn post-CRC write) are skipped via
+     * `handshakeRecordHasValidSessionTag`, so a ghost reference cannot be
+     * mistakenly cleared or counted.
+     */
+    int clearSessionTag(const char* id) {
+        if (!ready_ || !id || id[0] == '\0') return -1;
+        File f = SD.open(path_, "r+");
+        if (!f) return -1;
+        int cleared = 0;
+        bool ok = f.seek(HEADER_SIZE);
+        HandshakeRecord rec;
+        for (uint32_t i = 0; ok && i < count_; ++i) {
+            const uint32_t slotOffset = recordOffset_(i);
+            if (!f.seek(slotOffset)) { ok = false; break; }
+            if (f.read(reinterpret_cast<uint8_t*>(&rec), RECORD_SIZE) != RECORD_SIZE) { ok = false; break; }
+            if (rec.state != static_cast<uint8_t>(RecordState::ACTIVE)) continue;
+            // slice-0267 item 5: a bare `RF2_HAS_SESSION_TAG` check would
+            // match a torn post-CRC write whose tag bytes are NUL/garbage.
+            // handshakeRecordHasValidSessionTag refuses those so the strncmp
+            // below is comparing against a well-formed printable ASCII tag.
+            if (!handshakeRecordHasValidSessionTag(rec)) continue;
+            if (std::strncmp(rec.session_tag, id, SESSION_TAG_LEN) != 0) continue;
+
+            handshakeRecordClearSessionTag(rec);
+            handshakeRecordSeal(rec);  // covered span unchanged; CRC re-stamped for symmetry with writeAt
+            if (!f.seek(slotOffset) ||
+                f.write(reinterpret_cast<const uint8_t*>(&rec), RECORD_SIZE) != RECORD_SIZE) {
+                ok = false;
+                break;
+            }
+            cleared++;
+        }
+        f.close();
+        return ok ? cleared : -1;
+    }
+
     bool append(HandshakeRecord rec, uint32_t* outIndex = nullptr) {
         if (!ready_) return false;
         handshakeRecordSeal(rec);

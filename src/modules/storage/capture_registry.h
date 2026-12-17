@@ -237,6 +237,39 @@ public:
      * @brief Set progress callback for scanning operations
      */
     void setProgressCallback(ProgressCallback cb) { progressCb_ = cb; }
+
+    /**
+     * @brief Track the id of the active session so new manifest rows carry it.
+     * @param id NUL-terminated session id; nullptr or empty clears the tag so
+     *           subsequent records persist untagged. Called from the session
+     *           lifecycle wiring (slice-0257).
+     */
+    void setActiveSessionTag(const char* id) {
+        if (id && id[0] != '\0' && std::strlen(id) < SESSION_TAG_LEN) {
+            // The length guard above proves the copy fits, but gcc's
+            // -Wformat-truncation= cannot see that. strncpy with explicit
+            // NUL avoids the warning without widening the buffer.
+            std::strncpy(activeSessionTag_, id, SESSION_TAG_LEN - 1);
+            activeSessionTag_[SESSION_TAG_LEN - 1] = '\0';
+        } else {
+            activeSessionTag_[0] = '\0';
+        }
+    }
+
+    /**
+     * @brief Null the session_tag on every manifest row tagged with `id`.
+     * @return rows cleared, or -1 if the manifest isn't open / I/O failed.
+     *         Safe no-op on native (no manifest).
+     */
+    int clearSessionTag(const char* id) {
+#ifdef ESP32
+        if (!manifestReady_) return -1;
+        return manifest_.clearSessionTag(id);
+#else
+        (void)id;
+        return 0;
+#endif
+    }
     
     /**
      * @brief Check if handshake exists for SSID
@@ -405,6 +438,11 @@ private:
     // BSSID-keyed manifest backing the summaries_ index.
     ManifestStore manifest_;
     bool manifestReady_ = false;
+
+    // Active session id to stamp into HandshakeRecord::session_tag. Empty = no
+    // active session; new records persist untagged. Set/cleared from the
+    // SessionStore lifecycle lambdas (slice-0257).
+    char activeSessionTag_[SESSION_TAG_LEN] = {0};
 
     ProgressCallback progressCb_;
 };
@@ -913,6 +951,7 @@ inline bool CaptureRegistry::persistStatus(HandshakeSummary& summary, WpaSecStat
     rec.type = static_cast<uint8_t>(RecordType::FOURWAY);
     rec.pcapSize = summary.size;
     rec.wpaSecStatus = static_cast<uint8_t>(status);
+    if (activeSessionTag_[0] != '\0') handshakeRecordSetSessionTag(rec, activeSessionTag_);
 
     uint32_t idx = 0;
     if (!manifest_.append(rec, &idx)) return false;
@@ -932,6 +971,7 @@ inline bool CaptureRegistry::persistRecordFromMetadata(HandshakeSummary& summary
     HandshakeRecord rec;
     recordFromMetadata(m, rec);
     rec.pcapSize = summary.size;
+    if (activeSessionTag_[0] != '\0') handshakeRecordSetSessionTag(rec, activeSessionTag_);
 
     if (summary.recIndex != NO_RECORD) {
         // Overwrite the existing slot in place (the hot path for re-capture).

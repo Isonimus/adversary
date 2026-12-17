@@ -46,6 +46,7 @@
 #include "ui/screens/radio_screen.h"
 #include "ui/screens/modules_screen.h"
 #include "ui/screens/storage_screen.h"
+#include "ui/screens/sessions_screen.h"
 #include "ui/screens/wifi_ap_tracker_screen.h"
 #include "ui/screens/lan_recon_screen.h"
 #include "ui/screens/lan_host_details_screen.h"
@@ -92,6 +93,8 @@ void registerAllScreens(ScreenManager& manager) {
         []() -> IScreen* { return new ModulesScreen(); });
     manager.registerFactory(ScreenId::STORAGE,
         []() -> IScreen* { return new StorageScreen(); });
+    manager.registerFactory(ScreenId::SESSIONS,
+        []() -> IScreen* { return new SessionsScreen(); });
     manager.registerFactory(ScreenId::WHITELIST,
         []() -> IScreen* { return new WhitelistScreen(); });
     manager.registerFactory(ScreenId::CAPTURES,

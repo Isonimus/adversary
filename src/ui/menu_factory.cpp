@@ -168,6 +168,15 @@ std::vector<CarouselItem> buildCarouselItems() {
                              false, "SD not mounted",
                              []{ return SDManager::getInstance().isReady(); }});
 
+    // Sessions entry (slice-0247): engagement-session browser and new-session
+    // wizard. meta.json files live under /adversary/sessions/, so the tile is
+    // SD-gated the same way STORAGE is. Icon: clipboard (authorized scope) with
+    // a filled dot upper-right (active recording), both halves of what a session
+    // is in one glyph.
+    carouselItems.push_back({"SESSIONS", adversary::assets::ICON_SESSIONS, ACTION_SESSIONS,
+                             false, "SD not mounted",
+                             []{ return SDManager::getInstance().isReady(); }});
+
     // Modules entry — live peripheral inventory + hot-swap Re-scan (slice-0018).
     carouselItems.push_back({"MODULES", adversary::assets::ICON_MODULES, ACTION_MODULES,
                              true, "", nullptr});

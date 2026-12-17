@@ -486,6 +486,30 @@ input:focus {
     }
 }
 
+/* Sessions day buttons (slice-0274). .is-active marks the day whose events
+ * are in the pane; .is-live marks today's folder, which is still being
+ * written to on the device. Both classes can coexist on the same button. */
+.day-btn {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    padding: 0.3rem 0.6rem;
+    margin-right: 0.3rem;
+    border-radius: 4px;
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+.day-btn:hover { border-color: var(--accent); }
+.day-btn.is-active {
+    background: var(--accent-dark);
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+.day-btn.is-live::after {
+    content: ' *';
+    color: var(--accent-green);
+}
+
 /* Narrow-phone tightening: below ~600 px the default main/card/cell padding plus
  * the four-column handshake table overflow the viewport. Tighten spacing, stack
  * the stat grid, and trust .table-wrap to scroll-contain any remainder. */

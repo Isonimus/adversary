@@ -55,5 +55,10 @@ enum MenuActionId {
     ACTION_MODULES = 701,
 
     // SD Storage view (slice-0167)
-    ACTION_STORAGE = 702
+    ACTION_STORAGE = 702,
+
+    // Sessions carousel tile (slice-0247): engagement-session browser +
+    // new-session wizard. SD-gated because meta.json lives under
+    // /adversary/sessions/.
+    ACTION_SESSIONS = 703
 };

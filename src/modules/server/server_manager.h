@@ -116,6 +116,15 @@ private:
     void handleApiFilesWardriving();
     void handleApiHandshakeDetail();
     void handleApiWardrivingDetail();
+
+    // /api/sessions/* read-only browse surface (ADR-0270, slice-0271).
+    // handleApiSessionsList serves /api/sessions directly; the three
+    // positional routes (/<id>/meta, /<id>/days, /<id>/events) are
+    // dispatched from handleNotFound() like the other detail endpoints.
+    void handleApiSessionsList();
+    void handleApiSessionMeta(const char* idStr);
+    void handleApiSessionDays(const char* idStr);
+    void handleApiSessionEvents(const char* idStr);
     
     // API Helpers
     void serveFiles(const char* path, const char* category, bool minimal = false, const char* extension = nullptr);

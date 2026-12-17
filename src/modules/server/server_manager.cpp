@@ -21,6 +21,13 @@
 #include "../../config/config.h"
 #include "dashboard_assets.h"
 #include "../../utils/wifi_password.h"
+#include "../session/session_manager.h"
+#include "../session/session_store.h"
+#include "../session/session_events_pager.h"
+#ifdef ESP32
+#include "../session/sd_session_event_io.h"
+#endif
+#include <algorithm>
 
 #ifdef ESP32
 #include <esp_random.h>
@@ -264,6 +271,10 @@ bool ServerManager::setupWebServer() {
     server_->on("/api/files/logs", HTTP_GET, [this]() { handleApiFilesLogs(); });
     server_->on("/api/files/wardriving", HTTP_GET, [this]() { handleApiFilesWardriving(); });
 
+    // Sessions browse surface (ADR-0270, slice-0271). List is a direct route;
+    // the per-id sub-resources are dispatched from handleNotFound().
+    server_->on("/api/sessions", HTTP_GET, [this]() { handleApiSessionsList(); });
+
     // Note: Detail endpoint /api/files/handshakes/{file} is handled in onNotFound
     // dynamically to avoid complex route registration for every file
 
@@ -364,7 +375,24 @@ void ServerManager::handleNotFound() {
             handleApiWardrivingDetail();
             return;
         }
-        
+
+        // Sessions browse sub-resources (slice-0271). URI is
+        // /api/sessions/<id>/<sub> where <sub> is meta, days, or events.
+        if (uri.startsWith("/api/sessions/")) {
+            constexpr size_t kPrefix = sizeof("/api/sessions/") - 1;
+            String rest = uri.substring(kPrefix);  // "<id>/<sub>"
+            int slash = rest.indexOf('/');
+            if (slash > 0) {
+                String idStr = rest.substring(0, slash);
+                String sub = rest.substring(slash + 1);
+                if (sub == "meta")   { handleApiSessionMeta(idStr.c_str());   return; }
+                if (sub == "days")   { handleApiSessionDays(idStr.c_str());   return; }
+                if (sub == "events") { handleApiSessionEvents(idStr.c_str()); return; }
+            }
+            server_->send(404, "application/json", "{\"error\":\"Session route not found\"}");
+            return;
+        }
+
         server_->send(404, "application/json", "{\"error\":\"API Not Found\"}");
         return;
     }
@@ -724,6 +752,369 @@ void ServerManager::handleApiWardrivingDetail() {
 
     server_->streamFile(file, "text/csv; charset=utf-8");
     file.close();
+#endif
+}
+
+#ifdef ESP32
+namespace {
+
+// slice-0271: safe id validator. SessionId format is
+// "<yyyymmdd>_<hhmmss>_<4hex>" (20 chars), but field widths drift under
+// edge dates; accept any name made of alphanumerics + '_' with no '/' or
+// '.' so a hostile URL cannot escape the sessions root.
+bool isSafeSessionId(const char* s) {
+    if (!s || !*s) return false;
+    size_t n = 0;
+    for (const char* p = s; *p; ++p, ++n) {
+        const char c = *p;
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                     || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return false;
+        if (n >= adversary::session::SESSION_ID_LEN - 1) return false;
+    }
+    return n > 0;
+}
+
+// slice-0271: day param "YYYY-MM-DD" (10 chars, digits + '-'). Same reason
+// as isSafeSessionId: no slashes, no dots, no traversal.
+bool isSafeDay(const char* s) {
+    if (!s) return false;
+    if (std::strlen(s) != 10) return false;
+    for (int i = 0; i < 10; ++i) {
+        const char c = s[i];
+        if (i == 4 || i == 7) { if (c != '-') return false; }
+        else { if (c < '0' || c > '9') return false; }
+    }
+    return true;
+}
+
+}  // namespace
+#endif  // ESP32
+
+void ServerManager::handleApiSessionsList() {
+    if (!checkAuth()) return;
+
+#ifdef ESP32
+    using namespace adversary::session;
+
+    auto& store = SessionManager::instance().store();
+
+    // Stack-sized cap. Halved from 16 to 8 after an on-device panic cascade
+    // traced to loop-task stack exhaustion (slice-0271 Amendment). Pagination
+    // is a follow-up if the field log ever exceeds 8.
+    constexpr size_t kMaxList = 8;
+    SessionSummary rows[kMaxList];
+    const size_t n = store.listSessions(rows, kMaxList);
+
+    ArduinoJson::JsonDocument doc;
+    ArduinoJson::JsonArray arr = doc.to<ArduinoJson::JsonArray>();
+
+    for (size_t i = 0; i < n; ++i) {
+        const SessionSummary& r = rows[i];
+
+        // loadMeta already parses meta.json once; the summary ships the
+        // fields it fills. days[] + total_bytes live on the dedicated
+        // /api/sessions/<id>/days route the UI calls on click, so the
+        // list handler does NOT re-read meta.json a second time (a stack
+        // char buf[1536] + a second JsonDocument inside the loop was the
+        // overflow source that crashed the handler on view-open).
+        CurrentSession full{};
+        if (!store.loadMeta(r.id, full)) {
+            LOG_D("SERVER", "Sessions: meta parse failed for %s (skipped)", r.id.value);
+            continue;
+        }
+
+        ArduinoJson::JsonObject obj = arr.add<ArduinoJson::JsonObject>();
+        obj["id"]                = r.id.value;
+        obj["name"]              = full.name;
+        obj["created_at"]        = static_cast<uint32_t>(full.created_at);
+        obj["ended_at"]          = static_cast<uint32_t>(full.ended_at);
+        obj["state"]             = (full.state == SessionState::Active) ? "active" : "ended";
+        obj["scope_csv"]         = full.scope_csv;
+        obj["resume_count"]      = full.resume_count;
+        obj["redact_on_export"]  = full.redact_on_export;
+    }
+
+    String response;
+    serializeJson(doc, response);
+    server_->sendHeader("Connection", "close");
+    server_->send(200, "application/json", response);
+#endif
+}
+
+void ServerManager::handleApiSessionMeta(const char* idStr) {
+    if (!checkAuth()) return;
+
+#ifdef ESP32
+    if (!isSafeSessionId(idStr)) {
+        server_->send(400, "application/json", "{\"error\":\"Bad session id\"}");
+        return;
+    }
+
+    char path[128];
+    std::snprintf(path, sizeof(path), "/adversary/sessions/%s/meta.json", idStr);
+    if (!SD.exists(path)) {
+        server_->send(404, "application/json", "{\"error\":\"Not found\"}");
+        return;
+    }
+    File f = SD.open(path, FILE_READ);
+    if (!f) {
+        server_->send(500, "application/json", "{\"error\":\"Open failed\"}");
+        return;
+    }
+    // ADR-0270 decision 2: wire bytes == file bytes. streamFile sets
+    // Content-Length and copies the file through the socket; no reparse.
+    server_->streamFile(f, "application/json");
+    f.close();
+#endif
+}
+
+void ServerManager::handleApiSessionDays(const char* idStr) {
+    if (!checkAuth()) return;
+
+#ifdef ESP32
+    using namespace adversary::session;
+    if (!isSafeSessionId(idStr)) {
+        server_->send(400, "application/json", "{\"error\":\"Bad session id\"}");
+        return;
+    }
+
+    SessionId id{};
+    std::strncpy(id.value, idStr, sizeof(id.value) - 1);
+
+    char metaPath[128];
+    std::snprintf(metaPath, sizeof(metaPath),
+                  "/adversary/sessions/%s/meta.json", idStr);
+    File mf = SD.open(metaPath, FILE_READ);
+    if (!mf) {
+        server_->send(404, "application/json", "{\"error\":\"Not found\"}");
+        return;
+    }
+    char buf[1536];
+    const size_t rd = mf.readBytes(buf, sizeof(buf) - 1);
+    mf.close();
+    buf[rd] = '\0';
+
+    ArduinoJson::JsonDocument metaDoc;
+    if (ArduinoJson::deserializeJson(metaDoc, buf)) {
+        server_->send(500, "application/json", "{\"error\":\"Meta parse failed\"}");
+        return;
+    }
+
+    SdSessionEventIO evtIo;
+    ArduinoJson::JsonDocument out;
+    ArduinoJson::JsonArray arr = out.to<ArduinoJson::JsonArray>();
+    for (ArduinoJson::JsonVariantConst v : metaDoc["days"].as<ArduinoJson::JsonArrayConst>()) {
+        const char* d = v.as<const char*>();
+        if (!d) continue;
+        ArduinoJson::JsonObject row = arr.add<ArduinoJson::JsonObject>();
+        row["day"]   = d;
+        row["bytes"] = static_cast<uint32_t>(evtIo.dayBytes(id, d));
+    }
+
+    String response;
+    serializeJson(out, response);
+    server_->sendHeader("Connection", "close");
+    server_->send(200, "application/json", response);
+#endif
+}
+
+void ServerManager::handleApiSessionEvents(const char* idStr) {
+    if (!checkAuth()) return;
+
+#ifdef ESP32
+    using namespace adversary::session;
+    if (!isSafeSessionId(idStr)) {
+        server_->send(400, "application/json", "{\"error\":\"Bad session id\"}");
+        return;
+    }
+
+    const String dayArg = server_->arg("day");
+    if (!isSafeDay(dayArg.c_str())) {
+        server_->send(400, "application/json", "{\"error\":\"Bad day\"}");
+        return;
+    }
+
+    // Offset + limit (ADR-0270 decision 3).
+    size_t offset = 0;
+    if (server_->hasArg("offset")) {
+        offset = static_cast<size_t>(strtoul(server_->arg("offset").c_str(), nullptr, 10));
+    }
+    size_t limit = 65536;  // 64 KB default
+    if (server_->hasArg("limit")) {
+        limit = static_cast<size_t>(strtoul(server_->arg("limit").c_str(), nullptr, 10));
+    }
+    constexpr size_t kLimitHardMax = 262144;  // 256 KB per ADR-0270 decision 3
+    constexpr size_t kEventChunkBytes = 4096;  // SD read window; stack-local below
+    constexpr size_t kMaxEventLineBytes = 16 * 1024;  // corrupt-day ceiling (slice-0273)
+    if (limit == 0 || limit > kLimitHardMax) limit = kLimitHardMax;
+
+    char path[128];
+    std::snprintf(path, sizeof(path),
+                  "/adversary/sessions/%s/events-%s.ndjson", idStr, dayArg.c_str());
+
+    File f = SD.open(path, FILE_READ);
+    if (!f) {
+        server_->send(404, "application/json", "{\"error\":\"Day not found\"}");
+        return;
+    }
+    const size_t total = f.size();
+
+    // Pure plan: EOF or not.
+    const DaySpan plan = planDaySpan(offset, limit, total);
+
+    char hdrTotal[32], hdrNext[32];
+    std::snprintf(hdrTotal, sizeof(hdrTotal), "%u", static_cast<unsigned>(total));
+    if (plan.eof) {
+        std::snprintf(hdrNext, sizeof(hdrNext), "%u",
+                      static_cast<unsigned>(plan.next_offset_on_eof));
+        server_->sendHeader("X-Session-Day-Bytes", hdrTotal);
+        server_->sendHeader("X-Session-Day-Next-Offset", hdrNext);
+        server_->sendHeader("Connection", "close");
+        server_->send(204, "application/x-ndjson", "");
+        f.close();
+        return;
+    }
+
+    // Snap-forward to a line boundary. When offset == 0 we start at 0; when
+    // offset > 0 the client should have resumed from a Next-Offset that is
+    // already one past a '\n', but a tampered or hand-constructed query may
+    // land mid-line, so the handler still scans forward defensively.
+    size_t readPos = plan.aligned_start;
+    uint8_t chunk[kEventChunkBytes];
+    if (readPos > 0 && !f.seek(readPos)) {
+        server_->send(500, "application/json", "{\"error\":\"Seek failed\"}");
+        f.close();
+        return;
+    }
+    if (readPos > 0) {
+        // A resumed offset may land inside a line that spans multiple chunk
+        // windows, so the snap-forward loops until it finds a '\n' or crosses
+        // the oversize-line ceiling (slice-0273 fix for adversarial bug #2).
+        size_t snapBytesScanned = 0;
+        bool snapped = false;
+        while (readPos < total) {
+            const size_t got = f.read(chunk, sizeof(chunk));
+            if (got == 0) break;
+            const size_t snap = snapForwardToLineStart(
+                reinterpret_cast<const char*>(chunk), got, readPos);
+            if (snap < got) {
+                readPos += snap;
+                snapped = true;
+                break;
+            }
+            snapBytesScanned += got;
+            if (snapBytesScanned > kMaxEventLineBytes) {
+                server_->send(500, "application/json",
+                              "{\"error\":\"Event line exceeds max\"}");
+                f.close();
+                return;
+            }
+            readPos += got;
+            if (!f.seek(readPos)) {
+                server_->send(500, "application/json", "{\"error\":\"Seek failed\"}");
+                f.close();
+                return;
+            }
+        }
+        if (!snapped) {
+            // Reached EOF without finding a '\n' after the resume offset.
+            std::snprintf(hdrNext, sizeof(hdrNext), "%u", static_cast<unsigned>(total));
+            server_->sendHeader("X-Session-Day-Bytes", hdrTotal);
+            server_->sendHeader("X-Session-Day-Next-Offset", hdrNext);
+            server_->sendHeader("Connection", "close");
+            server_->send(204, "application/x-ndjson", "");
+            f.close();
+            return;
+        }
+        if (!f.seek(readPos)) {
+            server_->send(500, "application/json", "{\"error\":\"Seek failed\"}");
+            f.close();
+            return;
+        }
+    }
+
+    // Pass 1: compute emitEnd without sending. The WebServer header API
+    // requires every header to land before send(); we need next-offset to
+    // know how far pass 2 will stream. Two SD reads of the window is the
+    // honest price for a correct header.
+    //
+    // A single NDJSON event can span multiple chunk windows, so a window with
+    // no newline no longer short-circuits; the loop keeps reading until it
+    // either finds a newline or the in-progress line crosses the oversize
+    // ceiling (slice-0273 fix for adversarial bug #1).
+    size_t emitEnd = readPos;
+    size_t scanPos = readPos;
+    size_t bytesSinceLastNl = 0;
+    while (scanPos < total && (emitEnd - readPos) < limit) {
+        const size_t got = f.read(chunk, sizeof(chunk));
+        if (got == 0) break;
+        size_t lastNlPlusOne = 0;
+        for (size_t i = 0; i < got; ++i) {
+            if (chunk[i] == '\n') lastNlPlusOne = i + 1;
+        }
+        if (lastNlPlusOne == 0) {
+            bytesSinceLastNl += got;
+            if (bytesSinceLastNl > kMaxEventLineBytes) {
+                server_->send(500, "application/json",
+                              "{\"error\":\"Event line exceeds max\"}");
+                f.close();
+                return;
+            }
+            scanPos += got;
+            if (!f.seek(scanPos)) break;
+            continue;
+        }
+        emitEnd = scanPos + lastNlPlusOne;
+        bytesSinceLastNl = got - lastNlPlusOne;
+        scanPos = emitEnd;
+        if (!f.seek(scanPos)) break;
+    }
+
+    // Defensive clamp (slice-0274): pass 1 only breaks the loop at a '\n',
+    // so emitEnd can overshoot `limit` by at most one line. The ceiling is
+    // `limit + kMaxEventLineBytes` by construction; a clamp here keeps a
+    // future refactor of the break logic from silently emitting megabytes.
+    // Clamps at a '\n' because every advance of emitEnd inside the loop was
+    // one.
+    if ((emitEnd - readPos) > limit + kMaxEventLineBytes) {
+        emitEnd = readPos + limit + kMaxEventLineBytes;
+    }
+
+    if (emitEnd == readPos) {
+        // Post-snap: nothing to emit in this limit (e.g. snap consumed the
+        // entire window, or a huge line exceeds the limit). Report 204 so
+        // the client can either widen limit or treat as end.
+        std::snprintf(hdrNext, sizeof(hdrNext), "%u", static_cast<unsigned>(total));
+        server_->sendHeader("X-Session-Day-Bytes", hdrTotal);
+        server_->sendHeader("X-Session-Day-Next-Offset", hdrNext);
+        server_->sendHeader("Connection", "close");
+        server_->send(204, "application/x-ndjson", "");
+        f.close();
+        return;
+    }
+
+    std::snprintf(hdrNext, sizeof(hdrNext), "%u", static_cast<unsigned>(emitEnd));
+    server_->sendHeader("X-Session-Day-Bytes", hdrTotal);
+    server_->sendHeader("X-Session-Day-Next-Offset", hdrNext);
+    server_->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    server_->send(200, "application/x-ndjson", "");
+
+    // Pass 2: stream [readPos, emitEnd) in 4 KB chunks.
+    if (!f.seek(readPos)) {
+        f.close();
+        return;
+    }
+    size_t pos = readPos;
+    while (pos < emitEnd) {
+        const size_t want = std::min(sizeof(chunk), emitEnd - pos);
+        const size_t got = f.read(chunk, want);
+        if (got == 0) break;
+        server_->sendContent(reinterpret_cast<const char*>(chunk), got);
+        pos += got;
+    }
+    server_->sendContent("");  // terminate chunked encoding
+    f.close();
 #endif
 }
 

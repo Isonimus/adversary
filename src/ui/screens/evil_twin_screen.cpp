@@ -9,6 +9,8 @@
 #include "ui/components/config_input.h"
 #include "ui/screen_manager.h"
 #include "core/event_bus.h"
+#include "modules/session/scope_pub.h"  // slice-0260: ADR-0258 scope-override gate
+#include <cstdio>
 
 #ifdef ESP32
 #include <Arduino.h>
@@ -140,17 +142,62 @@ bool EvilTwinScreen::startWithConfig() {
     } else {
         ssid = evilTwin_.getTargetSSID();
     }
-    
+
     if (ssid == nullptr || ssid[0] == '\0') {
         showErrorToast("No SSID set!");
         return false;
     }
-    
+
+    // slice-0260 + slice-0263 (ADR-0258): gate scope BEFORE committing to the
+    // Fixed-SSID target and before any evilTwin_ side effects. Fixed-SSID mode
+    // has no real BSSID; synthesizing one and checking it would silently bypass
+    // the gate when an operator's scope CSV happens to contain the sentinel.
+    // SSID-only path for Fixed-SSID, standard path for scanner-picked targets.
+    const bool fixedSsid = configUseFixedSSID_ && configFixedSSID_[0] != '\0';
+    uint8_t probeBssid[6] = {0};
+    if (!fixedSsid) {
+        std::memcpy(probeBssid, evilTwin_.getTargetBSSID(), 6);
+    }
+    const uint8_t probeChannel = evilTwin_.getTargetChannel();
+
+    const auto gate = session::evaluateScopeGate(ssid, probeBssid, probeChannel,
+                                                 /*check_bssid=*/!fixedSsid);
+    if (gate == session::ScopeGateResult::NeedsPrompt) {
+        session::configureScopeOverrideDialog(scopeOverrideDialog_, ssid,
+                                              probeBssid, probeChannel,
+                                              /*fixed_ssid=*/fixedSsid);
+        // Capture the target identity so the async confirm uses the gated values.
+        uint8_t capturedBssid[6];
+        std::memcpy(capturedBssid, probeBssid, 6);
+        char capturedSsid[33];
+        std::snprintf(capturedSsid, sizeof(capturedSsid), "%s", ssid);
+        const uint8_t capturedChannel = probeChannel;
+        const bool capturedIncludeBssid = !fixedSsid;
+        scopeOverrideDialog_.setOnConfirm(
+            [this, capturedBssid, capturedSsid, capturedChannel,
+             capturedIncludeBssid]() {
+                session::publishScopeOverride(capturedSsid, capturedBssid,
+                                              capturedChannel,
+                                              session::kReasonManualEvilTwinStart,
+                                              capturedIncludeBssid);
+                finalizeStart();
+                needsRedraw_ = true;
+            });
+        scopeOverrideDialog_.setOnCancel([this]() { needsRedraw_ = true; });
+        scopeOverrideDialog_.show();
+        needsRedraw_ = true;
+        return false;  // attack has not started yet; CONFIG state stays
+    }
+
+    return finalizeStart();
+}
+
+bool EvilTwinScreen::finalizeStart() {
     if (configUseFixedSSID_ && configFixedSSID_[0] != '\0') {
         uint8_t bssid[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE};
         evilTwin_.setTarget(configFixedSSID_, bssid, 6);
     }
-    
+
     ap::CaptivePortalConfig portalConfig;
     portalConfig.logToSD = configLogSD_;
     
@@ -234,6 +281,13 @@ const char* EvilTwinScreen::getSSIDDisplay() const {
 bool EvilTwinScreen::handleInput(char key) {
     if (!visible_) return false;
     needsRedraw_ = true;  // any key press triggers redraw
+
+    // slice-0260 (ADR-0258): the scope-override prompt is modal — while visible it owns
+    // every key, same as clientActionMenu_.
+    if (scopeOverrideDialog_.isVisible()) {
+        scopeOverrideDialog_.handleInput(key);
+        return true;
+    }
 
     // The client ActionMenu is modal: while open it owns every key (nav, select, ESC), so no
     // underlying list navigation or footer dispatch leaks through (ADR-0132).
@@ -483,6 +537,12 @@ void EvilTwinScreen::render(Canvas& canvas) {
         case EvilTwinScreenState::CLIENTS:
             renderClients(canvas);
             break;
+    }
+
+    // slice-0260 (ADR-0258): overlay the scope-override dialog last so it draws on top
+    // of whichever state the screen is in.
+    if (scopeOverrideDialog_.isVisible()) {
+        scopeOverrideDialog_.render(canvas);
     }
 #else
     (void)canvas;

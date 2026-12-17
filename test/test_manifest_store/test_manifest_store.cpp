@@ -339,6 +339,199 @@ void test_open_recovers_interrupted_compaction_temp() {
     TEST_ASSERT_EQUAL_STRING("Survivor", out.ssid);
 }
 
+// ---- session_tag (slice-0257) ----------------------------------------------
+
+void test_record_still_256_bytes_with_session_tag() {
+    TEST_ASSERT_EQUAL_UINT32(256, (uint32_t)sizeof(HandshakeRecord));
+}
+
+void test_session_tag_helpers_set_and_clear() {
+    uint8_t bssid[6] = {1, 2, 3, 4, 5, 6};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    const char* id = "20261213_104500_ab12";  // 20 chars, canonical format
+    TEST_ASSERT_TRUE(handshakeRecordSetSessionTag(r, id));
+    TEST_ASSERT_EQUAL_STRING(id, r.session_tag);
+    TEST_ASSERT_TRUE(r.flags2 & RF2_HAS_SESSION_TAG);
+    handshakeRecordSeal(r);
+    TEST_ASSERT_TRUE(handshakeRecordValid(r));
+
+    handshakeRecordClearSessionTag(r);
+    TEST_ASSERT_EQUAL_STRING("", r.session_tag);
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_TRUE(handshakeRecordValid(r));  // CRC covered span unchanged
+}
+
+void test_session_tag_set_rejects_oversize_and_empty() {
+    uint8_t bssid[6] = {2, 2, 2, 2, 2, 2};
+    HandshakeRecord r = makeRecord(bssid, "N");
+    TEST_ASSERT_FALSE(handshakeRecordSetSessionTag(r, nullptr));
+    TEST_ASSERT_FALSE(handshakeRecordSetSessionTag(r, ""));
+    char tooLong[SESSION_TAG_LEN + 2];
+    memset(tooLong, 'x', sizeof(tooLong) - 1);
+    tooLong[sizeof(tooLong) - 1] = '\0';
+    TEST_ASSERT_FALSE(handshakeRecordSetSessionTag(r, tooLong));
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+}
+
+void test_pre_v2_record_reads_tag_as_empty() {
+    uint8_t bssid[6] = {3, 3, 3, 3, 3, 3};
+    HandshakeRecord r = makeRecord(bssid, "Legacy");
+    // Pre-slice-0257 record: flags2 = 0, session_tag zeroed (already by {}).
+    handshakeRecordSeal(r);
+    TEST_ASSERT_TRUE(handshakeRecordValid(r));
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING("", r.session_tag);
+}
+
+void test_manifest_clear_session_tag_matches_subset() {
+    ManifestStore m;
+    TEST_ASSERT_TRUE(m.open(kPath));
+
+    const char* idA = "20261213_104500_a001";
+    const char* idB = "20261213_104500_b002";
+
+    auto appendTagged = [&](uint8_t seed, const char* ssid, const char* id) {
+        uint8_t bssid[6] = {seed, seed, seed, seed, seed, seed};
+        HandshakeRecord rec = makeRecord(bssid, ssid);
+        handshakeRecordSetSessionTag(rec, id);
+        TEST_ASSERT_TRUE(m.append(rec));
+    };
+    appendTagged(0xA1, "A-one", idA);
+    appendTagged(0xA2, "A-two", idA);
+    appendTagged(0xB1, "B-one", idB);
+
+    const int cleared = m.clearSessionTag(idA);
+    TEST_ASSERT_EQUAL_INT(2, cleared);
+
+    HandshakeRecord r0, r1, r2;
+    TEST_ASSERT_TRUE(m.readAt(0, r0));
+    TEST_ASSERT_TRUE(m.readAt(1, r1));
+    TEST_ASSERT_TRUE(m.readAt(2, r2));
+
+    TEST_ASSERT_TRUE(handshakeRecordValid(r0));
+    TEST_ASSERT_TRUE(handshakeRecordValid(r1));
+    TEST_ASSERT_TRUE(handshakeRecordValid(r2));
+
+    TEST_ASSERT_FALSE(r0.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING("", r0.session_tag);
+    TEST_ASSERT_FALSE(r1.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING("", r1.session_tag);
+
+    TEST_ASSERT_TRUE(r2.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING(idB, r2.session_tag);
+}
+
+void test_manifest_clear_session_tag_missing_id_is_noop() {
+    ManifestStore m;
+    TEST_ASSERT_TRUE(m.open(kPath));
+
+    const char* idA = "20261213_104500_a001";
+    uint8_t bssid[6] = {7, 7, 7, 7, 7, 7};
+    HandshakeRecord rec = makeRecord(bssid, "Only");
+    handshakeRecordSetSessionTag(rec, idA);
+    TEST_ASSERT_TRUE(m.append(rec));
+
+    TEST_ASSERT_EQUAL_INT(0, m.clearSessionTag("20261213_104500_zzzz"));
+
+    HandshakeRecord check;
+    TEST_ASSERT_TRUE(m.readAt(0, check));
+    TEST_ASSERT_TRUE(check.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_STRING(idA, check.session_tag);
+}
+
+// ---- slice-0267: session_tag validity predicate ----------------------------
+
+void test_hasValidSessionTag_true_for_canonical_id() {
+    uint8_t bssid[6] = {4, 4, 4, 4, 4, 4};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    TEST_ASSERT_TRUE(handshakeRecordSetSessionTag(r, "20261213_104500_ab12"));
+    TEST_ASSERT_TRUE(handshakeRecordHasValidSessionTag(r));
+}
+
+void test_hasValidSessionTag_false_when_flag_bit_missing() {
+    uint8_t bssid[6] = {5, 5, 5, 5, 5, 5};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    // Bytes filled but flag never set (impossible in practice; defence):
+    const char* id = "20261213_104500_ab12";
+    std::memcpy(r.session_tag, id, std::strlen(id) + 1);
+    TEST_ASSERT_FALSE(r.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_FALSE(handshakeRecordHasValidSessionTag(r));
+}
+
+void test_hasValidSessionTag_false_when_tag_is_empty_but_flag_set() {
+    // Torn post-CRC write: flag survived the seal, tag bytes did not.
+    uint8_t bssid[6] = {6, 6, 6, 6, 6, 6};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    r.flags2 = static_cast<uint8_t>(r.flags2 | RF2_HAS_SESSION_TAG);
+    std::memset(r.session_tag, 0, sizeof(r.session_tag));
+    TEST_ASSERT_FALSE(handshakeRecordHasValidSessionTag(r));
+}
+
+void test_hasValidSessionTag_false_when_tag_has_non_ascii() {
+    // Partial write landed some garbage bytes.
+    uint8_t bssid[6] = {7, 7, 7, 7, 7, 7};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    r.flags2 = static_cast<uint8_t>(r.flags2 | RF2_HAS_SESSION_TAG);
+    std::memset(r.session_tag, 0, sizeof(r.session_tag));
+    r.session_tag[0] = 'A';
+    r.session_tag[1] = static_cast<char>(0xFF);
+    r.session_tag[2] = 'B';
+    TEST_ASSERT_FALSE(handshakeRecordHasValidSessionTag(r));
+}
+
+void test_hasValidSessionTag_false_when_tag_not_nul_terminated() {
+    uint8_t bssid[6] = {8, 8, 8, 8, 8, 8};
+    HandshakeRecord r = makeRecord(bssid, "Net");
+    r.flags2 = static_cast<uint8_t>(r.flags2 | RF2_HAS_SESSION_TAG);
+    std::memset(r.session_tag, 'x', sizeof(r.session_tag));  // no NUL
+    TEST_ASSERT_FALSE(handshakeRecordHasValidSessionTag(r));
+}
+
+void test_clearSessionTag_skips_record_with_torn_tag_but_flag_set() {
+    ManifestStore m;
+    TEST_ASSERT_TRUE(m.open(kPath));
+
+    // Normal tagged row that must be cleared.
+    const char* idA = "20261213_104500_a001";
+    uint8_t good_bssid[6] = {0xA1, 0xA1, 0xA1, 0xA1, 0xA1, 0xA1};
+    HandshakeRecord good = makeRecord(good_bssid, "Good");
+    handshakeRecordSetSessionTag(good, idA);
+    TEST_ASSERT_TRUE(m.append(good));
+
+    // Torn row: flag bit set via a direct mutation that bypasses the sealer,
+    // tag bytes NUL-only. The sealer runs again inside append so the CRC is
+    // over the current bytes, but RF2_HAS_SESSION_TAG is outside the CRC span,
+    // so the exploit is: flip the flag post-write. We simulate that by
+    // appending a pristine record, then doing a raw manifest slot overwrite.
+    uint8_t torn_bssid[6] = {0xBB, 0xBB, 0xBB, 0xBB, 0xBB, 0xBB};
+    HandshakeRecord torn = makeRecord(torn_bssid, "Torn");
+    TEST_ASSERT_TRUE(m.append(torn));
+    uint32_t torn_idx = 1;
+    HandshakeRecord loaded;
+    TEST_ASSERT_TRUE(m.readAt(torn_idx, loaded));
+    // Post-CRC mutation: set the flag, leave bytes NUL. handshakeRecordValid
+    // still passes because the CRC span never covered either field.
+    loaded.flags2 = static_cast<uint8_t>(loaded.flags2 | RF2_HAS_SESSION_TAG);
+    std::memset(loaded.session_tag, 0, sizeof(loaded.session_tag));
+    TEST_ASSERT_TRUE(m.writeAt(torn_idx, loaded));
+
+    // clearSessionTag("") would be refused by the input check; use idA which
+    // matches the good row but would also match a NUL-only tag under strncmp
+    // if the predicate check were absent (strncmp of all-NUL vs idA compares
+    // one past the NUL and returns non-zero, but the regression case is any
+    // id whose first bytes happen to be NUL-equal; the predicate avoids
+    // taking the ghost reference seriously regardless).
+    const int cleared = m.clearSessionTag(idA);
+    TEST_ASSERT_EQUAL_INT(1, cleared);  // only the good row
+
+    // Torn row's tag bytes are untouched, flag bit untouched too (the walk
+    // skipped it via the predicate).
+    HandshakeRecord after;
+    TEST_ASSERT_TRUE(m.readAt(torn_idx, after));
+    TEST_ASSERT_TRUE(after.flags2 & RF2_HAS_SESSION_TAG);
+    TEST_ASSERT_EQUAL_UINT8(0, after.session_tag[0]);
+}
+
 void test_open_rejects_bad_magic() {
     FILE* f = fopen(kPath, "w");
     TEST_ASSERT_NOT_NULL(f);
@@ -374,5 +567,17 @@ int main() {
     RUN_TEST(test_compact_drops_tombstones_and_preserves_order_and_flags);
     RUN_TEST(test_open_recovers_interrupted_compaction_temp);
     RUN_TEST(test_open_rejects_bad_magic);
+    RUN_TEST(test_record_still_256_bytes_with_session_tag);
+    RUN_TEST(test_session_tag_helpers_set_and_clear);
+    RUN_TEST(test_session_tag_set_rejects_oversize_and_empty);
+    RUN_TEST(test_pre_v2_record_reads_tag_as_empty);
+    RUN_TEST(test_manifest_clear_session_tag_matches_subset);
+    RUN_TEST(test_manifest_clear_session_tag_missing_id_is_noop);
+    RUN_TEST(test_hasValidSessionTag_true_for_canonical_id);
+    RUN_TEST(test_hasValidSessionTag_false_when_flag_bit_missing);
+    RUN_TEST(test_hasValidSessionTag_false_when_tag_is_empty_but_flag_set);
+    RUN_TEST(test_hasValidSessionTag_false_when_tag_has_non_ascii);
+    RUN_TEST(test_hasValidSessionTag_false_when_tag_not_nul_terminated);
+    RUN_TEST(test_clearSessionTag_skips_record_with_torn_tag_but_flag_set);
     return UNITY_END();
 }

@@ -7,6 +7,7 @@
 #include "ui/components/config_row.h"
 #include "ui/components/config_input.h"
 #include "ui/screen_manager.h"  // navigate to the scanner from the Target row (slice-0109)
+#include "modules/session/scope_pub.h"  // slice-0259: ADR-0258 scope-override gate
 
 namespace adversary {
 
@@ -179,6 +180,11 @@ void DeauthScreen::render(Canvas& canvas)
         default:
             drawConfig(canvas);
             break;
+    }
+
+    // slice-0259 (ADR-0258): overlay the scope-override dialog last so it draws on top.
+    if (scopeOverrideDialog_.isVisible()) {
+        drawScopeOverride(canvas);
     }
 #else
     (void)canvas;
@@ -420,7 +426,16 @@ void DeauthScreen::drawProgressBar(Canvas& canvas, int x, int y, int width, int 
 bool DeauthScreen::handleInput(char key)
 {
     if (!visible_) return false;
-    
+
+    // slice-0259 (ADR-0258): while the scope-override prompt is up, it owns input.
+    if (scopeOverrideDialog_.isVisible()) {
+        if (scopeOverrideDialog_.handleInput(key)) {
+            needsRedraw_ = true;
+            return true;
+        }
+        return true;
+    }
+
     // Handle footer hints interaction (space toggle, navigation, dispatch)
     char action = 0;
     if (footerHints_.handleInputWithDispatch(key, action)) {
@@ -430,7 +445,7 @@ bool DeauthScreen::handleInput(char key)
                 case 's':
                 case 'S':
                     if (hasTarget_ && screenState_ == DeauthScreenState::CONFIG) {
-                        startAttack();
+                        handleStartRequest();
                     }
                     return true;
             }
@@ -472,7 +487,7 @@ bool DeauthScreen::handleInput(char key)
                 handleEdit(+1);  // also ENTER on a value row (never inert, ADR-0092)
                 return true;
             case ui::ConfigKeyAction::Activate:
-                if (hasTarget_) startAttack();  // terminal row: guarded on having a target
+                if (hasTarget_) handleStartRequest();  // terminal row: guarded on having a target
                 needsRedraw_ = true;
                 return true;
             case ui::ConfigKeyAction::Navigate:
@@ -506,7 +521,7 @@ bool DeauthScreen::handleInput(char key)
         case 's':
         case 'S':
             if (screenState_ == DeauthScreenState::CONFIG && hasTarget_) {
-                startAttack();
+                handleStartRequest();
             }
             return true;
     }
@@ -607,6 +622,49 @@ void DeauthScreen::handleBack()
             shouldExit_ = true;
             break;
     }
+}
+
+void DeauthScreen::handleStartRequest()
+{
+    if (!hasTarget_) return;
+
+    const session::ScopeGateResult result =
+        session::evaluateScopeGate(targetSsid_, targetBssid_, targetChannel_);
+    if (result == session::ScopeGateResult::Allowed) {
+        startAttack();
+        return;
+    }
+
+    // Out-of-scope: prompt. On accept, publish SCOPE_OVERRIDE then start; on cancel,
+    // the attack simply does not start (screen stays in CONFIG).
+    session::configureScopeOverrideDialog(scopeOverrideDialog_, targetSsid_,
+                                          targetBssid_, targetChannel_);
+    // slice-0263: snapshot target fields by value so the async confirm sees the
+    // identity that triggered the prompt, not whatever the screen holds at
+    // confirm-time. Mirrors the evil_twin pattern (startWithConfig).
+    uint8_t capturedBssid[6];
+    std::memcpy(capturedBssid, targetBssid_, 6);
+    char capturedSsid[33];
+    std::snprintf(capturedSsid, sizeof(capturedSsid), "%s", targetSsid_);
+    const uint8_t capturedChannel = targetChannel_;
+    scopeOverrideDialog_.setOnConfirm(
+        [this, capturedBssid, capturedSsid, capturedChannel]() {
+            session::publishScopeOverride(capturedSsid, capturedBssid,
+                                          capturedChannel,
+                                          session::kReasonManualDeauthStart);
+            startAttack();
+            needsRedraw_ = true;
+        });
+    scopeOverrideDialog_.setOnCancel([this]() {
+        needsRedraw_ = true;
+    });
+    scopeOverrideDialog_.show();
+    needsRedraw_ = true;
+}
+
+void DeauthScreen::drawScopeOverride(Canvas& canvas)
+{
+    scopeOverrideDialog_.render(canvas);
 }
 
 void DeauthScreen::startAttack()

@@ -140,6 +140,23 @@ void test_severity_controls_undo_warning() {
     TEST_ASSERT_TRUE(dialog.showsUndoWarning());
 }
 
+// slice-0268 raised DETAIL_MAX_LINES from 3 to 4 to fit the scope-override
+// dialog's fourth detail line. Pin the new cap + the read-back accessors so the
+// shared scope-override helper can be asserted through the dialog.
+void test_four_details_fit_and_read_back() {
+    ConfirmDialog dialog;
+    dialog.addDetail("one");
+    dialog.addDetail("two");
+    dialog.addDetail("three");
+    dialog.addDetail("four");
+    TEST_ASSERT_EQUAL_INT(4, dialog.detailCount());
+    TEST_ASSERT_EQUAL_STRING("one", dialog.detailAt(0));
+    TEST_ASSERT_EQUAL_STRING("four", dialog.detailAt(3));
+
+    dialog.addDetail("five");  // exceeds cap, must be ignored
+    TEST_ASSERT_EQUAL_INT(4, dialog.detailCount());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_default_is_cancel_so_enter_cancels);
@@ -151,5 +168,6 @@ int main() {
     RUN_TEST(test_show_resets_selection_to_cancel);
     RUN_TEST(test_hidden_dialog_ignores_input);
     RUN_TEST(test_severity_controls_undo_warning);
+    RUN_TEST(test_four_details_fit_and_read_back);
     return UNITY_END();
 }

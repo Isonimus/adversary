@@ -27,6 +27,11 @@
 #include "utils/qos_null_tx.h"
 #include "modules/storage/handshake_metadata.h"
 #include "modules/wifi/wifi_scanner.h"
+#include "modules/session/scope_table.h"
+#include "modules/session/scope_pub.h"
+#include "core/event_bus.h"
+#include "core/event_data.h"
+#include "core/event_types.h"
 #include <algorithm>
 
 #ifdef ESP32
@@ -380,6 +385,10 @@ bool HandshakeScreen::handleInput(char key) {
     if (confirmDialog_.isVisible()) {
         return confirmDialog_.handleInput(key);
     }
+    // slice-0261 (ADR-0258): the scope-override prompt is modal with the same posture.
+    if (scopeOverrideDialog_.isVisible()) {
+        return scopeOverrideDialog_.handleInput(key);
+    }
 
     // Footer hints: focus navigation + action dispatch
     {
@@ -419,7 +428,7 @@ bool HandshakeScreen::handleInput(char key) {
                     handleConfigEdit(+1);
                     return true;
                 case ui::ConfigKeyAction::Activate:  // ENTER on START
-                    if (isAutoHunt() || hasTarget_) startCapture();
+                    if (isAutoHunt() || hasTarget_) requestStartCapture();
                     return true;
                 case ui::ConfigKeyAction::Navigate:  // ENTER on Target: open the WiFi scanner
                     ScreenManager::getInstance().navigateTo(ScreenId::SCANNER);
@@ -614,6 +623,43 @@ void HandshakeScreen::handleConfigEdit(int delta) {
     }
 }
 
+void HandshakeScreen::requestStartCapture() {
+    // Auto Hunt path keeps the per-candidate pre-gate inside selectNextTarget
+    // (slice-0256); no single-target BSSID to gate on at start.
+    if (isAutoHunt()) {
+        startCapture();
+        return;
+    }
+    if (!hasTarget_) return;
+
+    const auto gate = session::evaluateScopeGate(targetSsid_, targetBssid_, targetChannel_);
+    if (gate == session::ScopeGateResult::Allowed) {
+        startCapture();
+        return;
+    }
+
+    session::configureScopeOverrideDialog(scopeOverrideDialog_, targetSsid_,
+                                          targetBssid_, targetChannel_);
+    // slice-0263: snapshot target fields by value (same pattern as evil_twin,
+    // and defensive hardening for deauth too).
+    uint8_t capturedBssid[6];
+    std::memcpy(capturedBssid, targetBssid_, 6);
+    char capturedSsid[33];
+    std::snprintf(capturedSsid, sizeof(capturedSsid), "%s", targetSsid_);
+    const uint8_t capturedChannel = targetChannel_;
+    scopeOverrideDialog_.setOnConfirm(
+        [this, capturedBssid, capturedSsid, capturedChannel]() {
+            session::publishScopeOverride(capturedSsid, capturedBssid,
+                                          capturedChannel,
+                                          session::kReasonManualHandshakeStart);
+            startCapture();
+            needsRedraw_ = true;
+        });
+    scopeOverrideDialog_.setOnCancel([this]() { needsRedraw_ = true; });
+    scopeOverrideDialog_.show();
+    needsRedraw_ = true;
+}
+
 void HandshakeScreen::startCapture() {
     // Auto Hunt mode - start scanning
     if (isAutoHunt()) {
@@ -629,6 +675,10 @@ void HandshakeScreen::startCapture() {
         skippedOpen_ = 0;
         skippedBackoff_ = 0;
         skippedPmf_ = 0;
+        skippedOutOfScope_ = 0;
+        // slice-0265: fresh hunt → empty dedup set (prior-hunt BSSIDs are not
+        // "already reported" for this one).
+        rejectedCount_ = 0;
         currentTargetIndex_ = -1;
         // Reset per-target memory for a fresh hunt: a new session should not inherit
         // backoffs or observed-client hints from the prior one (ADR-0161).
@@ -874,8 +924,11 @@ bool HandshakeScreen::selectNextTarget() {
     skippedOpen_ = 0;
     skippedBackoff_ = 0;
     skippedPmf_ = 0;
+    skippedOutOfScope_ = 0;
 
     const uint32_t now = millis();
+    auto& scopeTable = scope::ScopeTable::instance();
+    const bool scopeGateActive = scopeTable.size() > 0;
     const bool intentIsDeauthOnly = (autoStrategy_ == utils::CaptureIntent::Deauth);
 
     // Find best valid target under the ADR-0161 scoring policy. Backoff is a hard gate
@@ -898,6 +951,42 @@ bool HandshakeScreen::selectNextTarget() {
         }
         const char* ssidCstr = reinterpret_cast<const char*>(rec->ssid);
         uint8_t* bssid = rec->bssid;
+
+        // slice-0256 scope pre-gate. Only when the operator loaded a scope CSV
+        // (non-empty table); empty scope preserves the pre-slice behaviour
+        // (every candidate allowed, no events). BSSID match first, SSID
+        // match as a fallback so an AP listed only by its name still matches.
+        if (scopeGateActive) {
+            const bool inScope =
+                scopeTable.in_scope(scope::Target::bssid(bssid[0], bssid[1], bssid[2],
+                                                         bssid[3], bssid[4], bssid[5])) ||
+                scopeTable.in_scope(scope::Target::ssid(ssidCstr));
+            if (!inScope) {
+                skippedOutOfScope_++;
+                // slice-0265: dedup SCOPE_REJECTED per hunt so a long autohunt
+                // against 50 out-of-scope APs across many scans emits at most
+                // one line per distinct BSSID.
+                bool alreadySeen = false;
+                for (size_t ri = 0; ri < rejectedCount_; ++ri) {
+                    if (std::memcmp(rejectedBssids_[ri], bssid, 6) == 0) {
+                        alreadySeen = true;
+                        break;
+                    }
+                }
+                if (!alreadySeen) {
+                    if (rejectedCount_ < REJECTED_BSSID_CAP) {
+                        std::memcpy(rejectedBssids_[rejectedCount_], bssid, 6);
+                        rejectedCount_++;
+                    }
+                    // When the cap is hit, further rejections fall through to
+                    // publish (no dedup for them); the alternative of
+                    // silencing would hide genuinely-new BSSIDs.
+                    session::publishScopeRejected(ssidCstr, bssid, rec->primary,
+                                                  "autohunt_out_of_scope");
+                }
+                continue;
+            }
+        }
 
         if (CaptureRegistry::getInstance().hasHandshake(ssidCstr)) {
             skippedCaptured_++;
@@ -1548,6 +1637,9 @@ void HandshakeScreen::render(Canvas& canvas) {
     
     footerHints_.render(canvas);
     confirmDialog_.render(canvas);  // confirm overlay floats above everything (ADR-0085)
+    // slice-0261 (ADR-0258): scope-override prompt overlays everything as well; the
+    // two confirm dialogs are never both visible, so drawing both is cheap when neither is up.
+    scopeOverrideDialog_.render(canvas);
 #else
     (void)canvas;
 #endif
@@ -1905,14 +1997,36 @@ void HandshakeScreen::drawAutoHuntCapturing(Canvas& canvas) {
     canvas.printf("PMKID: %lu", pmkidsCaptured_);
     y += 12;
     
-    canvas.setTextColor(theme::TEXT_SECONDARY());
-    canvas.setCursor(4, y);
     // Live status line shows the total only: the per-reason counters stay as
     // members so the timeout-hint path and logs can consult them, but a dense
     // breakdown on the little screen on the go is noise, not signal.
     const uint32_t skippedTotal = skippedCaptured_ + skippedWhitelist_ +
-                                  skippedOpen_ + skippedBackoff_ + skippedPmf_;
-    canvas.printf("Networks: %lu | Skipped: %lu", networksScanned_, skippedTotal);
+                                  skippedOpen_ + skippedBackoff_ + skippedPmf_ +
+                                  skippedOutOfScope_;
+
+    // When a scope is loaded and the hunt is idle because every candidate was
+    // rejected by scope, the generic "Networks: N | Skipped: N" line reads as a
+    // silent idle. Flip the headline to a warning-coloured hint so the operator
+    // can see why nothing is advancing; keep the live counters on the second row
+    // so it is visibly still scanning, not frozen.
+    const bool scopeLoaded = scope::ScopeTable::instance().size() > 0;
+    const bool idleByScope = (autoState_ == AutoHuntState::IDLE_SCAN) &&
+                             scopeLoaded && skippedOutOfScope_ > 0 &&
+                             (skippedOutOfScope_ == skippedTotal);
+    if (idleByScope) {
+        canvas.setTextColor(theme::WARNING());
+        canvas.setCursor(4, y);
+        canvas.print("No in-scope targets");
+        y += 12;
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(4, y);
+        canvas.printf("Networks: %lu  Scope-skip: %lu",
+                      networksScanned_, skippedOutOfScope_);
+    } else {
+        canvas.setTextColor(theme::TEXT_SECONDARY());
+        canvas.setCursor(4, y);
+        canvas.printf("Networks: %lu | Skipped: %lu", networksScanned_, skippedTotal);
+    }
 }
 
 
