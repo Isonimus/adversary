@@ -25,10 +25,33 @@ listed here, that is drift — investigate before trusting the build.
   below predates the latest release tag, so a release can't be cut on an unverified
   snapshot (slice-0080). Keeping this stamp current on every release keeps the gate green.
 
-Last verified: 2026-12-12 (v0.13.3 cut): native 1576/1576, cardputer + m5stick
-builds SUCCESS. Cardputer RAM 76,144 B / Flash 2,659,955 B; m5stick RAM
-77,528 B / Flash 2,628,347 B. No dependency changes since the 2026-12-10
-stamp; the native count moved 1535 -> 1576 across the capture-hardening
+Last verified: 2026-12-17 (v0.14.0 cut): native 1741/1741, cardputer + m5stick
+builds SUCCESS. Cardputer RAM 79,072 B / Flash 2,744,799 B; m5stick RAM
+80,448 B / Flash 2,712,731 B. No dependency changes since the 2026-12-12
+stamp; the native count moved 1576 -> 1741 across the v0.14.0 cycle: the
+sessions epic (ADR-0246, slices 0247-0276) is the bulk of the +165,
+with incremental test suites for SessionRecorder lifecycle + status +
+rehydrate + meta store (test_session_recorder, test_session_status,
+test_session_rehydrate, test_session_meta_store), NDJSON writer rotation
+and soft-cap (test_session_writer), per-event clock-source, scope CSV
+loader + in_scope helper, dashboard events endpoint, and the capture-
+manifest session_tag cascade. The remainder: +4 for the WPA-SEC
+hcxpcapngtool 6.x classifier (two parses + two edge cases), plus the
+theme + footer-hints incidentals from the PMF Info screen (PR #84) and
+the BLE re-latch screen. Cardputer RAM +2,928 B / Flash +84,844 B vs
+v0.13.3; m5stick RAM +2,920 B / Flash +84,384 B. The matching cross-
+target RAM delta localises to SessionRecorder BSS (SessionRecorder +
+NdjsonWriter are Meyers singletons with pooled JsonDocuments per
+slice-0264; buffers are sized to the slice-0253 soft caps, resident
+across the session lifetime). The Flash delta is dominated by the new
+sessions module tree (recorder, writer, scope CSV loader, override
+publisher, UI screens for sessions list + override prompt) plus the
+dashboard sessions view + NDJSON events endpoint (ADR-0270). Re-resolved
+all three envs at release time: trees below unchanged.
+
+Prior stamp: 2026-12-12 (v0.13.3 cut): native 1576/1576. Cardputer RAM
+76,144 B / Flash 2,659,955 B; m5stick RAM 77,528 B / Flash 2,628,347 B.
+No dependency changes since the 2026-12-10 stamp; the native count moved 1535 -> 1576 across the capture-hardening
 cycle (slice-0244 + ADR-0245 + the boundary / breaker fixes): +18 for
 test_pwncrack_breaker, +5 for test_multipart_boundary, +4 for the
 isDeauthPaused predicate in test_handshake_capture, +4 for the
