@@ -730,8 +730,11 @@ constexpr const char* SD_BASE_PATH = "/adversary";
 > promote hardware-verify items, arch/design deferrals, security/supply-chain audits, or
 > deep-state bugs. Full criteria and rationale: `adr/0022-promote-select-ledger-items-to-github-issues.md`.
 
-> **Cutting a release?** Do the whole bump in **one** `chore(release): vX.Y.Z-alpha` commit on
-> `main` (release chores land directly, not via a branch), then tag and push:
+> **Cutting a release?** Do the whole bump in **one** `chore(release): vX.Y.Z` commit on
+> `main` (release chores land directly, not via a branch), then tag and push. **No `-alpha`
+> suffix**: the project dropped the pre-release qualifier once the stable feature set stabilised
+> (see README's "pre-1.0 but field-tested" framing). Use plain `vX.Y.Z` for both the commit
+> subject and the annotated tag.
 > 1. Bump `VERSION` in `src/config/config.h` — the single source of truth. Do not duplicate the
 >    number anywhere else (the footer version line was dropped for exactly this reason).
 > 2. **Re-stamp `DEPENDENCIES.lock.md` in this same commit.** Re-resolve all three envs
@@ -749,8 +752,8 @@ constexpr const char* SD_BASE_PATH = "/adversary";
 >    front of it (slice-0124), so do not put the version number anywhere in the body.
 > 4. Verify before tagging: build all three envs **serially** and run `pio test -e native`; all
 >    green.
-> 5. Annotated tag — `git tag -a vX.Y.Z-alpha -m "Release vX.Y.Z-alpha"` on that commit — then
->    `git push origin main vX.Y.Z-alpha`. The `v*` tag drives `release.yml` (dio factory image,
+> 5. Annotated tag — `git tag -a vX.Y.Z -m "Release vX.Y.Z"` on that commit — then
+>    `git push origin main vX.Y.Z`. The `v*` tag drives `release.yml` (dio factory image,
 >    GitHub Release), which redeploys the web flasher via `pages.yml`: no manual flasher step.
 >    Pushing is an outward action — get the go-ahead first.
 
